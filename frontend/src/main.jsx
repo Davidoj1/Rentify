@@ -157,17 +157,17 @@ JSON.stringify(updatedUser)
 setUser(updatedUser);
 };
 
-const switchMode = async mode => {
-  if (!user) return false;
+const switchMode = async (mode, account = user) => {
+  if (!account) return false;
 
   const next = mode === 'owner' ? 'owner' : 'renter';
   const backendMode = next === 'owner' ? 'hosting' : 'renting';
 
-  const roles = Array.isArray(user.roles) && user.roles.length
-    ? user.roles
-    : [user.role || 'renter'];
-  const canHost = user.role === 'owner' || user.role === 'admin' || roles.includes('owner');
-  const canRent = roles.includes('renter') || user.role === 'renter';
+  const roles = Array.isArray(account.roles) && account.roles.length
+    ? account.roles
+    : [account.role || 'renter'];
+  const canHost = account.role === 'owner' || account.role === 'admin' || roles.includes('owner');
+  const canRent = roles.includes('renter') || account.role === 'renter';
 
   if (next === 'owner' && !canHost) {
     return false;
@@ -184,7 +184,7 @@ const switchMode = async mode => {
     });
 
     const updatedUser = res.user || {
-      ...user,
+      ...account,
       activeMode: backendMode
     };
 
@@ -472,6 +472,7 @@ Rentify<span>.ng</span> </div>
         {user && activeMode === 'owner' ? (
           <>
             <a onClick={() => nav('/owner')}>Hosting dashboard</a>
+            <a onClick={() => nav('/payout')}>Payment &amp; payout settings</a>
             <a onClick={() => nav('/create')}>Create listing</a>
             {Array.isArray(user.roles) && !user.roles.includes('renter') && (
               <a onClick={() => nav('/become-renter')}>Start renting</a>
@@ -1032,12 +1033,9 @@ new Date(start)) /
 const subtotal =
 listing.price * days;
 
-const fee = Math.round(
-subtotal * 0.04
-);
-
-const total =
-subtotal + fee;
+// Rentify's commission is deducted from the landlord's share.
+// The renter pays only the advertised rental subtotal.
+const total = subtotal;
 
 const canEdit =
 user &&
@@ -1303,14 +1301,6 @@ go('/listings')
 
         <b>
           {money(subtotal)}
-        </b>
-
-        <span>
-          Introductory beta fee (4%)
-        </span>
-
-        <b>
-          {money(fee)}
         </b>
 
         <strong>
@@ -1781,13 +1771,13 @@ function BecomeOwner() {
       const res = await api('/account/become-owner', { method: 'POST' });
       const updatedUser = res.user || res;
       updateUser(updatedUser);
-      const switched = await switchMode('owner');
+      const switched = await switchMode('owner', updatedUser);
 
       if (!switched) {
         throw new Error('Hosting mode could not be activated.');
       }
 
-      go('/owner');
+      go('/payout?return=owner');
     } catch (e) {
       setErr(e.message || 'Could not activate hosting mode.');
     } finally {
@@ -3447,6 +3437,245 @@ function Chat({ id }) {
   );
 }
 
+function PayoutSettings() {
+  const { user } = useAuth();
+  const [banks, setBanks] = useState([]);
+  const [payout, setPayout] = useState(null);
+  const [businessName, setBusinessName] = useState(user?.name || '');
+  const [bankCode, setBankCode] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [accountName, setAccountName] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [resolving, setResolving] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const [message, setMessage] = useState('');
+
+  const roles = Array.isArray(user?.roles) ? user.roles : [];
+  const canHost = user && (
+    user.role === 'owner' || user.role === 'admin' ||
+    roles.includes('owner') || roles.includes('admin')
+  );
+  const returnToOwner = new URLSearchParams(
+    (location.hash.split('?')[1] || '')
+  ).get('return') === 'owner';
+
+  useEffect(() => {
+    if (!user || !canHost) {
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    async function loadPayoutSettings() {
+      setLoading(true);
+      setErr('');
+      try {
+        const [bankData, payoutData] = await Promise.all([
+          api('/payout/banks'),
+          api('/payout')
+        ]);
+        if (cancelled) return;
+        const bankList = Array.isArray(bankData.banks) ? bankData.banks : [];
+        const saved = payoutData.payout || null;
+        setBanks(bankList);
+        setPayout(saved);
+        if (saved?.bankName) {
+          const match = bankList.find(
+            bank => String(bank.name).toLowerCase() === String(saved.bankName).toLowerCase()
+          );
+          if (match) setBankCode(String(match.code));
+        }
+      } catch (e) {
+        if (!cancelled) setErr(e.message || 'Could not load payout settings.');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadPayoutSettings();
+    return () => { cancelled = true; };
+  }, [user?.id, canHost]);
+
+  async function resolveAccount() {
+    setErr('');
+    setMessage('');
+    setAccountName('');
+    setConfirmed(false);
+
+    if (!bankCode) return setErr('Please select your bank.');
+    if (!/^\d{10}$/.test(accountNumber.trim())) {
+      return setErr('Enter a valid 10-digit bank account number.');
+    }
+
+    setResolving(true);
+    try {
+      const result = await api('/payout/resolve', {
+        method: 'POST',
+        body: JSON.stringify({
+          accountNumber: accountNumber.trim(),
+          bankCode
+        })
+      });
+      if (!result.accountName) throw new Error('Paystack could not verify this account.');
+      setAccountName(result.accountName);
+      setMessage('Bank account found. Confirm that the account name below is yours.');
+    } catch (e) {
+      setErr(e.message || 'Could not verify this bank account.');
+    } finally {
+      setResolving(false);
+    }
+  }
+
+  async function savePayout(e) {
+    e.preventDefault();
+    setErr('');
+    setMessage('');
+
+    if (!accountName || !confirmed) {
+      return setErr('Verify your bank account and confirm the returned account name before saving.');
+    }
+    if (!businessName.trim()) {
+      return setErr('Enter your business or payout account name.');
+    }
+
+    setSaving(true);
+    try {
+      const result = await api('/payout', {
+        method: 'POST',
+        body: JSON.stringify({
+          businessName: businessName.trim(),
+          bankCode,
+          accountNumber: accountNumber.trim(),
+          confirmedAccountName: accountName
+        })
+      });
+      setPayout(result.payout || null);
+      setAccountNumber('');
+      setAccountName('');
+      setConfirmed(false);
+      setMessage(result.message || 'Payout account saved and verified.');
+      if (returnToOwner) go('/owner');
+    } catch (e) {
+      setErr(e.message || 'Could not save payout details.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!user) {
+    return (
+      <section className="section">
+        <div className="info-card">
+          <h1>Payment &amp; payout settings</h1>
+          <p className="muted">Please sign in to manage landlord payouts.</p>
+          <button className="wide" onClick={() => go('/auth')}>Sign in</button>
+        </div>
+      </section>
+    );
+  }
+
+  if (!canHost) {
+    return (
+      <section className="section">
+        <div className="info-card" style={{ maxWidth: 720, margin: '0 auto' }}>
+          <h1>Set up landlord payouts</h1>
+          <p className="muted">Activate Hosting on your Rentify account before connecting a bank account for rental payouts.</p>
+          <button className="wide" onClick={() => go('/become-owner')}>Activate Hosting</button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="section">
+      <div className="section-head">
+        <div>
+          <p className="eyebrow">Landlord account</p>
+          <h1>Payment &amp; payout settings</h1>
+          <p className="muted">Connect a Nigerian bank account to receive your rental earnings.</p>
+        </div>
+        <button type="button" className="secondary-wide" style={{ width: 'auto' }} onClick={() => go('/owner')}>
+          Back to Hosting
+        </button>
+      </div>
+
+      {payout?.verified && (
+        <div className="info-card" style={{ marginBottom: 18 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <ShieldCheck size={22} color="#0f766e" />
+            <strong>Verified payout account</strong>
+          </div>
+          <p style={{ marginBottom: 4 }}><strong>{payout.accountName}</strong></p>
+          <p className="muted" style={{ margin: '4px 0' }}>{payout.bankName} · {payout.maskedAccountNumber}</p>
+          <p className="safe" style={{ marginBottom: 0 }}>Your payout account is connected. To change it, enter and verify the new account details below.</p>
+        </div>
+      )}
+
+      <div className="info-card" style={{ maxWidth: 760 }}>
+        <h2>{payout?.verified ? 'Update bank account' : 'Connect your bank account'}</h2>
+        <p className="muted">Paystack verifies the account name with your bank. Rentify stores only a masked account number and the Paystack subaccount reference.</p>
+
+        {loading ? (
+          <p className="muted">Loading Nigerian banks and payout details...</p>
+        ) : (
+          <form className="bigform" onSubmit={savePayout}>
+            <label>
+              Business / payout name
+              <input value={businessName} onChange={e => setBusinessName(e.target.value)} placeholder="Your business name" required />
+            </label>
+
+            <label>
+              Bank
+              <select value={bankCode} onChange={e => { setBankCode(e.target.value); setAccountName(''); setConfirmed(false); }} required>
+                <option value="">Select your bank</option>
+                {banks.map(bank => (
+                  <option key={`${bank.code}-${bank.id || bank.name}`} value={bank.code}>{bank.name}</option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              10-digit account number
+              <input
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={10}
+                value={accountNumber}
+                onChange={e => { setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 10)); setAccountName(''); setConfirmed(false); }}
+                placeholder="Enter account number"
+                required
+              />
+            </label>
+
+            <button type="button" className="secondary-wide" disabled={resolving || !bankCode || accountNumber.length !== 10} onClick={resolveAccount}>
+              {resolving ? 'Verifying account...' : 'Verify bank account'}
+            </button>
+
+            {accountName && (
+              <div style={{ padding: 14, borderRadius: 14, background: '#f0fdfa', border: '1px solid #99f6e4' }}>
+                <p style={{ margin: '0 0 10px' }}><strong>Bank account name</strong><br />{accountName}</p>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
+                  <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+                  <span>I confirm this is the correct bank account for my Rentify payouts.</span>
+                </label>
+              </div>
+            )}
+
+            {err && <p className="error">{err}</p>}
+            {message && <p className="safe">{message}</p>}
+
+            <button className="wide" disabled={saving || !accountName || !confirmed}>
+              {saving ? 'Saving payout account...' : 'Save verified payout account'}
+            </button>
+          </form>
+        )}
+        {!loading && !banks.length && <p className="error">The bank list could not be loaded. Please refresh and try again.</p>}
+      </div>
+    </section>
+  );
+}
+
 function ProfileEditor() {
 const { user, updateUser } = useAuth();
 
@@ -3609,6 +3838,18 @@ View public profile
 </div>
 
 {err && <p className="error">{err}</p>}
+
+{(user.role === 'owner' || user.role === 'admin' || (Array.isArray(user.roles) && user.roles.includes('owner'))) && (
+<div className="info-card" style={{ marginBottom: 20 }}>
+  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
+    <div>
+      <h2 style={{ margin: '0 0 5px' }}>Payment &amp; payout settings</h2>
+      <p className="muted" style={{ margin: 0 }}>Connect or update the Nigerian bank account where your rental earnings are paid.</p>
+    </div>
+    <button type="button" className="secondary-wide" style={{ width: 'auto' }} onClick={() => go('/payout')}>Manage payouts</button>
+  </div>
+</div>
+)}
 
 <div className="info-card" style={{ marginBottom: 20 }}>
 <div style={{ display: 'flex', alignItems: 'center', gap: 18, marginBottom: 22, flexWrap: 'wrap' }}>
@@ -4272,6 +4513,10 @@ if (
 route === '/profile/edit'
 ) {
 page = <ProfileEditor />;
+}
+
+if (route.startsWith('/payout')) {
+page = <PayoutSettings />;
 }
 
 if (

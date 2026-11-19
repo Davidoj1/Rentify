@@ -12,6 +12,7 @@ import bookingRoutes from './routes/bookings.js';
 import messageRoutes from './routes/messages.js';
 import reviewRoutes from './routes/reviews.js';
 import cloudinaryRoutes from './routes/cloudinary.js';
+import payoutRoutes from './routes/payout.js';
 
 import { getPaymentMode } from './utils/paystack.js';
 import { seedDefaultData } from './utils/seed.js';
@@ -78,6 +79,7 @@ app.use('/api/bookings', bookingRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/reviews', reviewRoutes);
 app.use('/api/cloudinary', cloudinaryRoutes);
+app.use('/api/payout', payoutRoutes);
 
 const PORT = process.env.PORT || 5000;
 

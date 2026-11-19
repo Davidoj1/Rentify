@@ -1,3 +1,4 @@
+
 import mongoose from 'mongoose';
 
 const bookingSchema = new mongoose.Schema(
@@ -10,16 +11,13 @@ const bookingSchema = new mongoose.Schema(
     days: { type: Number, required: true },
     subtotal: { type: Number, required: true },
     platformFee: { type: Number, required: true },
+    landlordEarnings: { type: Number, default: 0 },
+    // total is the amount charged to the renter: subtotal only.
     total: { type: Number, required: true },
+    currency: { type: String, default: 'NGN' },
     reference: { type: String, required: true, unique: true, index: true },
-    expiresAt: {
-      type: Date,
-      required: true,
-      index: true
-    },
-    paymentReceivedAt: {
-      type: Date
-    },
+    expiresAt: { type: Date, required: true, index: true },
+    paymentReceivedAt: { type: Date },
     status: {
       type: String,
       enum: ['pending_payment', 'paid', 'confirmed', 'cancelled', 'completed', 'failed'],

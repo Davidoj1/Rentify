@@ -3,6 +3,7 @@ import express from 'express';
 import Booking from '../models/Booking.js';
 import Listing from '../models/Listing.js';
 import Message from '../models/Message.js';
+import User from '../models/User.js';
 import { auth } from '../middleware/auth.js';
 import { cleanBooking } from '../utils/format.js';
 
@@ -308,7 +309,7 @@ router.get(
 |--------------------------------------------------------------------------
 | POST /api/bookings
 |--------------------------------------------------------------------------
-| Creates a pending booking and initializes Paystack.
+| Creates a pending booking and initializes a 96/4 Paystack split.
 |--------------------------------------------------------------------------
 */
 router.post(
@@ -452,6 +453,26 @@ router.post(
       }
 
       /*
+       * A landlord must have a verified Paystack payout account
+       * before renters can pay for this listing.
+       */
+      const listingOwner = await User.findById(listing.ownerId);
+      const landlordSubaccountCode =
+        listingOwner?.payout?.verified === true
+          ? listingOwner?.payout?.subaccountCode
+          : null;
+
+      if (
+        !landlordSubaccountCode ||
+        !/^ACCT_[A-Za-z0-9]+$/.test(String(landlordSubaccountCode))
+      ) {
+        return res.status(409).json({
+          message:
+            'This landlord has not completed verified payout setup yet. Please try another listing later.'
+        });
+      }
+
+      /*
        * Validate listing price.
        */
       const price = toNumber(listing.price);
@@ -484,9 +505,12 @@ router.post(
         });
       }
 
-      const subtotal = price * days;
-      const platformFee = subtotal * feeRate;
-      const total = subtotal + platformFee;
+      const subtotal = Math.round(price * days * 100) / 100;
+      const platformFee = Math.round(subtotal * feeRate * 100) / 100;
+      const landlordEarnings = Math.round((subtotal - platformFee) * 100) / 100;
+
+      // Renters pay only the advertised rental subtotal.
+      const total = subtotal;
 
       /*
        * Release expired holds before checking availability.
@@ -553,14 +577,10 @@ router.post(
         endDate,
         days,
 
-        subtotal:
-          Math.round(subtotal * 100) / 100,
-
-        platformFee:
-          Math.round(platformFee * 100) / 100,
-
-        total:
-          Math.round(total * 100) / 100,
+        subtotal,
+        platformFee,
+        landlordEarnings,
+        total,
 
         reference,
         expiresAt,
@@ -578,12 +598,18 @@ router.post(
           email: req.user.email,
           amount: booking.total,
           reference: booking.reference,
+          subaccountCode: landlordSubaccountCode,
+          bearer: 'account',
 
           metadata: {
             bookingId: String(booking._id),
             listingId: String(listing._id),
             renterId: String(req.user._id),
-            ownerId: String(listing.ownerId)
+            ownerId: String(listing.ownerId),
+            subtotal: booking.subtotal,
+            platformFee: booking.platformFee,
+            landlordEarnings: booking.landlordEarnings,
+            currency: 'NGN'
           }
         });
 

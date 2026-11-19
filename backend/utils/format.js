@@ -3,9 +3,7 @@ export function safeUser(u) {
 
   /*
    * Backwards compatibility:
-   *
    * Old accounts may not have the new roles array.
-   * In that situation, fall back to the existing role.
    */
   const roles =
     Array.isArray(u.roles) && u.roles.length
@@ -17,25 +15,10 @@ export function safeUser(u) {
     name: u.name,
     email: u.email,
     phone: u.phone,
-
-    /*
-     * Keep the primary role because parts of the existing
-     * backend still rely on it.
-     */
     role: u.role,
-
-    /*
-     * New multi-role capability list.
-     */
     roles,
-
-    /*
-     * Current UI mode.
-     */
     activeMode: u.activeMode || 'renting',
-
     verified: u.verified,
-
     avatar: u.avatar
   };
 }
@@ -79,36 +62,22 @@ export function cleanBooking(b, listing = null) {
 
   return {
     id: String(b._id),
-
-    listingId: String(
-      b.listingId?._id || b.listingId
-    ),
-
-    renterId: String(
-      b.renterId?._id || b.renterId
-    ),
-
-    ownerId: String(
-      b.ownerId?._id || b.ownerId
-    ),
-
+    listingId: String(b.listingId?._id || b.listingId),
+    renterId: String(b.renterId?._id || b.renterId),
+    ownerId: String(b.ownerId?._id || b.ownerId),
     renter,
     owner,
-
     startDate: b.startDate,
     endDate: b.endDate,
     days: b.days,
-
     subtotal: b.subtotal,
     platformFee: b.platformFee,
+    landlordEarnings: b.landlordEarnings,
     total: b.total,
-
+    currency: b.currency || 'NGN',
     reference: b.reference,
-
     status: b.status,
-
     paidAt: b.paidAt,
-
     listing: listing
       ? cleanListing(listing)
       : b.listingId?.title
@@ -116,4 +85,5 @@ export function cleanBooking(b, listing = null) {
         : undefined
   };
 }
+
 

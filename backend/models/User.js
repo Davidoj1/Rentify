@@ -1,4 +1,52 @@
+
 import mongoose from 'mongoose';
+
+const payoutSchema = new mongoose.Schema(
+  {
+    provider: {
+      type: String,
+      default: 'Paystack'
+    },
+
+    accountName: {
+      type: String,
+      default: ''
+    },
+
+    bankName: {
+      type: String,
+      default: ''
+    },
+
+    bankCode: {
+      type: String,
+      default: ''
+    },
+
+    maskedAccountNumber: {
+      type: String,
+      default: ''
+    },
+
+    subaccountCode: {
+      type: String,
+      default: ''
+    },
+
+    verified: {
+      type: Boolean,
+      default: false
+    },
+
+    verifiedAt: {
+      type: Date,
+      default: null
+    }
+  },
+  {
+    _id: false
+  }
+);
 
 const userSchema = new mongoose.Schema(
   {
@@ -79,10 +127,22 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
-    
-    bio: { 
+
+    bio: {
       type: String,
-      default: '' 
+      default: ''
+    },
+
+    /*
+     * Landlord Paystack payout information.
+     *
+     * Full bank account numbers are not stored here.
+     * Only verified account details and the Paystack
+     * subaccount reference are retained.
+     */
+    payout: {
+      type: payoutSchema,
+      default: () => ({})
     }
   },
   {
@@ -91,4 +151,3 @@ const userSchema = new mongoose.Schema(
 );
 
 export default mongoose.model('User', userSchema);
-
