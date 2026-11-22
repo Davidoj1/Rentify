@@ -473,3 +473,218 @@ export async function sendBookingStatusEmail({
     })
   });
 }
+
+export async function sendOwnerBookingRequestEmail({
+  email,
+  name,
+  bookingReference,
+  listingTitle,
+  renterName,
+  startDate,
+  endDate,
+  total,
+  responseDeadline
+}) {
+  return sendEmail({
+    to: email,
+
+    subject: `Booking request — ${listingTitle || 'your listing'}`,
+
+    idempotencyKey: `owner-booking-request:${bookingReference}`,
+
+    html: layout({
+      title: 'New booking request',
+
+      preheader: `A renter wants to book ${listingTitle || 'your listing'}. Your approval is required.`,
+
+      body: `
+        <h1 style="margin:0 0 12px;font-size:28px">
+          You have a new booking request
+        </h1>
+
+        <p>
+          Hello ${escapeHtml(name || 'there')},
+          someone wants to book your listing.
+          Please review the request and accept or decline it.
+        </p>
+
+        <div style="background:#f1f5f9;border-radius:14px;padding:18px;margin:20px 0">
+          <strong>${escapeHtml(listingTitle || 'Rental booking')}</strong>
+          <br>
+
+          Renter:
+          ${escapeHtml(renterName || 'Rentify renter')}
+          <br>
+
+          Requested dates:
+          ${escapeHtml(startDate)}
+          →
+          ${escapeHtml(endDate)}
+          <br>
+
+          Booking reference:
+          ${escapeHtml(bookingReference)}
+          <br>
+
+          Rental subtotal:
+          ${escapeHtml(total)}
+          <br>
+
+          ${
+            responseDeadline
+              ? `Please respond by: ${escapeHtml(responseDeadline)}`
+              : ''
+          }
+        </div>
+
+        <p>
+          <strong>Important:</strong> The renter has not paid.
+          Payment will only become available after you approve
+          this request.
+        </p>
+
+        <p>
+          Sign in to Rentify and open your Hosting dashboard
+          to respond.
+        </p>
+      `
+    })
+  });
+}
+
+export async function sendRenterBookingApprovalEmail({
+  email,
+  name,
+  bookingReference,
+  listingTitle,
+  startDate,
+  endDate,
+  total,
+  paymentDeadline
+}) {
+  return sendEmail({
+    to: email,
+
+    subject: `Booking approved — ${bookingReference}`,
+
+    idempotencyKey: `booking-approved:${bookingReference}`,
+
+    html: layout({
+      title: 'Your booking has been approved',
+
+      preheader: `The owner accepted your request for ${listingTitle || 'your rental'}.`,
+
+      body: `
+        <h1 style="margin:0 0 12px;font-size:28px">
+          Your booking request was approved!
+        </h1>
+
+        <p>
+          Hello ${escapeHtml(name || 'there')},
+          good news! The owner has accepted your booking request.
+        </p>
+
+        <div style="background:#f1f5f9;border-radius:14px;padding:18px;margin:20px 0">
+          <strong>${escapeHtml(listingTitle || 'Rental booking')}</strong>
+          <br>
+
+          Dates:
+          ${escapeHtml(startDate)}
+          →
+          ${escapeHtml(endDate)}
+          <br>
+
+          Booking reference:
+          ${escapeHtml(bookingReference)}
+          <br>
+
+          Rental subtotal:
+          ${escapeHtml(total)}
+          ${
+            paymentDeadline
+              ? `<br>Payment deadline: ${escapeHtml(paymentDeadline)}`
+              : ''
+          }
+        </div>
+
+        <p>
+          You can now sign in to Rentify, open your booking
+          and proceed with payment.
+        </p>
+
+        <p>
+          <strong>Please note:</strong> Approval does not mean
+          payment has been completed. Your dates are held
+          temporarily while you complete payment.
+        </p>
+      `
+    })
+  });
+}
+
+export async function sendRenterBookingDeclinedEmail({
+  email,
+  name,
+  bookingReference,
+  listingTitle,
+  startDate,
+  endDate,
+  declineReason,
+  suggestedAvailableDate
+}) {
+  return sendEmail({
+    to: email,
+
+    subject: `Booking request update — ${bookingReference}`,
+
+    idempotencyKey: `booking-declined:${bookingReference}`,
+
+    html: layout({
+      title: 'Booking request declined',
+
+      preheader: `The owner could not accept your request for ${listingTitle || 'your rental'}.`,
+
+      body: `
+        <h1 style="margin:0 0 12px;font-size:28px">
+          Booking request update
+        </h1>
+
+        <p>
+          Hello ${escapeHtml(name || 'there')},
+          unfortunately, the owner could not accept your
+          booking request.
+        </p>
+
+        <div style="background:#f1f5f9;border-radius:14px;padding:18px;margin:20px 0">
+          <strong>${escapeHtml(listingTitle || 'Rental booking')}</strong>
+          <br>
+
+          Requested dates:
+          ${escapeHtml(startDate)}
+          →
+          ${escapeHtml(endDate)}
+          <br>
+
+          Booking reference:
+          ${escapeHtml(bookingReference)}
+          ${
+            declineReason
+              ? `<br><br><strong>Owner's message:</strong><br>${escapeHtml(declineReason)}`
+              : ''
+          }
+          ${
+            suggestedAvailableDate
+              ? `<br><br><strong>Suggested available date:</strong><br>${escapeHtml(suggestedAvailableDate)}`
+              : ''
+          }
+        </div>
+
+        <p>
+          No payment was taken for this declined request.
+          You can explore other available listings on Rentify
+          or contact the owner about the suggested date.
+        </p>
+      `
+    })
+  });
+}

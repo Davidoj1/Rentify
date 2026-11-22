@@ -1075,16 +1075,8 @@ setLoading(true);
 setErr('');
 
 try {
-  /*
-   * STEP 1:
-   * Create the booking and initialize
-   * the Paystack transaction.
-   *
-   * We do NOT verify the payment here.
-   * The renter must first complete
-   * payment on Paystack.
-   */
-
+  // Create the booking request first. The owner must approve it
+  // before the renter can proceed to Paystack checkout.
   const res = await api(
     '/bookings',
     {
@@ -1097,23 +1089,17 @@ try {
     }
   );
 
-  /*
-   * STEP 2:
-   * Paystack returns authorization_url.
-   * Redirect the renter to Paystack checkout.
-   */
-
-  const paymentUrl =
-  res?.payment?.authorizationUrl;
-
-  if (!paymentUrl) {
+  if (!res?.booking) {
     throw new Error(
-      'Paystack did not return a payment checkout URL.'
+      'Your booking request could not be confirmed. Please refresh and check your bookings.'
     );
   }
 
-  window.location.href =
-    paymentUrl;
+  setErr('');
+  go('/dashboard');
+  window.alert(
+    'Your booking request has been sent to the owner. You will be able to pay after the owner approves it.'
+  );
 } catch (e) {
   setErr(e.message);
   setLoading(false);
@@ -1906,6 +1892,7 @@ function Dashboard() {
   const [reviewSaving, setReviewSaving] = useState(false);
   const [reviewMessage, setReviewMessage] = useState('');
   const [reviewedIds, setReviewedIds] = useState(new Set());
+  const [paymentLoading, setPaymentLoading] = useState('');
 
   async function loadBookings() {
     try {
@@ -1951,6 +1938,35 @@ function Dashboard() {
 
     loadBookings();
   }, [activeMode]);
+
+  async function payForBooking(bookingId) {
+    setPaymentLoading(bookingId);
+    setErr('');
+    setPaymentMessage('');
+
+    try {
+      const res = await api(`/bookings/${bookingId}/pay`, {
+        method: 'POST'
+      });
+
+      const paymentUrl =
+        res?.payment?.authorizationUrl ||
+        res?.authorizationUrl ||
+        res?.payment?.authorization_url ||
+        res?.authorization_url;
+
+      if (!paymentUrl) {
+        throw new Error(
+          'The payment checkout link was not returned. Please refresh your bookings and try again.'
+        );
+      }
+
+      window.location.assign(paymentUrl);
+    } catch (e) {
+      setErr(e.message || 'Could not start your payment. Please try again.');
+      setPaymentLoading('');
+    }
+  }
 
   function openReview(bookingId) {
     setReviewOpen(bookingId);
@@ -2085,6 +2101,39 @@ function Dashboard() {
                     <small>
                       Ref: {b.reference}
                     </small>
+                  )}
+
+                  {b.status === 'pending_owner_approval' && (
+                    <p className="muted" style={{ marginTop: 8 }}>
+                      Your request has been sent to the owner. Payment will become available after approval.
+                      {b.ownerResponseExpiresAt && (
+                        <> Owner response deadline: {new Date(b.ownerResponseExpiresAt).toLocaleString()}.</>
+                      )}
+                    </p>
+                  )}
+
+                  {b.status === 'approved_awaiting_payment' && (
+                    <div style={{ marginTop: 10 }}>
+                      <p className="safe">
+                        The owner approved your request. Complete payment within the 15-minute payment window.
+                        {b.expiresAt && (
+                          <> Payment deadline: {new Date(b.expiresAt).toLocaleString()}.</>
+                        )}
+                      </p>
+                      <button
+                        type="button"
+                        disabled={Boolean(paymentLoading)}
+                        onClick={() => payForBooking(b.id)}
+                      >
+                        {paymentLoading === b.id ? 'Opening payment...' : 'Pay Now'}
+                      </button>
+                    </div>
+                  )}
+
+                  {b.status === 'rejected' && b.declineReason && (
+                    <p className="muted" style={{ marginTop: 8 }}>
+                      Owner's note: {b.declineReason}
+                    </p>
                   )}
 
                   {isCompleted && (
@@ -2428,6 +2477,53 @@ async function deleteListing(listingId) {
   }
 }
 
+async function respondToBooking(bookingId, decision) {
+const booking = bookings.find(b => b.id === bookingId);
+if (!booking) return;
+
+let declineReason = '';
+if (decision === 'decline') {
+  const enteredReason = window.prompt(
+    'Optional: tell the renter why you are declining this request.'
+  );
+  if (enteredReason === null) return;
+  declineReason = enteredReason.trim();
+
+  if (!window.confirm('Decline this booking request?')) return;
+}
+
+setActionLoading(`${bookingId}:${decision}`);
+setErr('');
+setMessage('');
+
+try {
+  const res = await api(
+    `/bookings/${bookingId}/${decision}`,
+    {
+      method: 'PATCH',
+      ...(decision === 'decline'
+        ? { body: JSON.stringify({ declineReason }) }
+        : {})
+    }
+  );
+
+  if (!res?.booking) {
+    throw new Error('The server did not return the updated booking. Refresh and check its status.');
+  }
+
+  setBookings(prev => prev.map(b => b.id === bookingId ? res.booking : b));
+  setMessage(
+    decision === 'approve'
+      ? 'Booking approved. The renter now has 15 minutes to complete payment.'
+      : 'Booking request declined.'
+  );
+} catch (e) {
+  setErr(e.message || `Could not ${decision} the booking request.`);
+} finally {
+  setActionLoading('');
+}
+}
+
 async function updateBookingStatus(
 bookingId,
 nextStatus
@@ -2709,9 +2805,7 @@ Owner dashboard </h1>
             </h2>
 
             <p>
-              View renters, booking
-              dates, payment status
-              and conversations.
+              Review booking requests, approve or decline them, manage payment status and continue renter conversations.
             </p>
           </div>
         </div>
@@ -2813,6 +2907,30 @@ Owner dashboard </h1>
               </div>
 
               <div className="booking-actions">
+                {b.status === 'pending_owner_approval' && (
+                  <>
+                    <button
+                      disabled={Boolean(actionLoading)}
+                      onClick={() => respondToBooking(b.id, 'approve')}
+                    >
+                      {actionLoading === `${b.id}:approve` ? 'Approving...' : 'Approve Request'}
+                    </button>
+                    <button
+                      className="secondary-wide"
+                      disabled={Boolean(actionLoading)}
+                      onClick={() => respondToBooking(b.id, 'decline')}
+                    >
+                      {actionLoading === `${b.id}:decline` ? 'Declining...' : 'Decline Request'}
+                    </button>
+                  </>
+                )}
+
+                {b.status === 'approved_awaiting_payment' && (
+                  <small className="muted">
+                    Approved — awaiting renter payment
+                  </small>
+                )}
+
                 {b.status === 'paid' && (
                   <>
                     <button
