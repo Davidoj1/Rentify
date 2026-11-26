@@ -852,6 +852,194 @@ function Listings({ embedded = false }) {
 }
 
 
+function ListingImageCarousel({ images, title, variant = 'card' }) {
+  const validImages = Array.isArray(images)
+    ? images.filter(image => typeof image === 'string' && image.trim())
+    : [];
+  const slides = validImages.length ? validImages : [null];
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [touchStartX, setTouchStartX] = useState(null);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [validImages.join('|')]);
+
+  function showImage(nextIndex) {
+    setActiveIndex((nextIndex + slides.length) % slides.length);
+  }
+
+  function handleTouchEnd(event) {
+    if (touchStartX === null || slides.length < 2) return;
+    const touchEndX = event.changedTouches?.[0]?.clientX;
+    if (typeof touchEndX !== 'number') return;
+
+    const difference = touchStartX - touchEndX;
+    if (Math.abs(difference) > 40) {
+      event.preventDefault();
+      event.stopPropagation();
+      showImage(activeIndex + (difference > 0 ? 1 : -1));
+    }
+    setTouchStartX(null);
+  }
+
+  const isDetail = variant === 'detail';
+  const imageHeight = isDetail ? 'clamp(250px, 52vw, 560px)' : '220px';
+
+  const arrowStyle = {
+    position: 'absolute',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    zIndex: 2,
+    width: 34,
+    height: 34,
+    display: 'grid',
+    placeItems: 'center',
+    border: 'none',
+    borderRadius: '50%',
+    background: 'rgba(15, 23, 42, .72)',
+    color: '#fff',
+    cursor: 'pointer',
+    fontSize: 22,
+    lineHeight: 1
+  };
+
+  return (
+    <div
+      className={isDetail ? 'listing-image-carousel detail-image-carousel' : 'listing-image-carousel card-image-carousel'}
+      role="region"
+      aria-label={`${title || 'Listing'} photos`}
+      onTouchStart={event => {
+        if (slides.length > 1) setTouchStartX(event.touches?.[0]?.clientX ?? null);
+      }}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => setTouchStartX(null)}
+      style={{
+        position: 'relative',
+        width: '100%',
+        height: imageHeight,
+        aspectRatio: isDetail ? '16 / 9' : undefined,
+        overflow: 'hidden',
+        background: '#e2e8f0',
+        borderRadius: isDetail ? 18 : 0,
+        touchAction: 'pan-y'
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          width: '100%',
+          height: '100%',
+          transform: `translateX(-${activeIndex * 100}%)`,
+          transition: 'transform 280ms ease'
+        }}
+      >
+        {slides.map((image, index) => (
+          <div
+            key={`${image || 'empty'}-${index}`}
+            style={{ flex: '0 0 100%', width: '100%', height: '100%' }}
+          >
+            <img
+              src={image || undefined}
+              onError={imageFallback}
+              alt={`${title || 'Rental listing'} photo ${index + 1}`}
+              draggable="false"
+              style={{
+                display: 'block',
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover'
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      {slides.length > 1 && (
+        <>
+          <button
+            type="button"
+            aria-label="Previous listing photo"
+            onClick={event => {
+              event.stopPropagation();
+              showImage(activeIndex - 1);
+            }}
+            style={{ ...arrowStyle, left: 10 }}
+          >
+            ‹
+          </button>
+          <button
+            type="button"
+            aria-label="Next listing photo"
+            onClick={event => {
+              event.stopPropagation();
+              showImage(activeIndex + 1);
+            }}
+            style={{ ...arrowStyle, right: 10 }}
+          >
+            ›
+          </button>
+
+          <span
+            aria-live="polite"
+            style={{
+              position: 'absolute',
+              right: 10,
+              bottom: 10,
+              zIndex: 2,
+              padding: '4px 9px',
+              borderRadius: 999,
+              background: 'rgba(15, 23, 42, .72)',
+              color: '#fff',
+              fontSize: 12,
+              fontWeight: 700
+            }}
+          >
+            {activeIndex + 1} / {slides.length}
+          </span>
+
+          <div
+            style={{
+              position: 'absolute',
+              left: '50%',
+              bottom: 12,
+              transform: 'translateX(-50%)',
+              zIndex: 2,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              maxWidth: '65%',
+              overflow: 'hidden'
+            }}
+          >
+            {slides.map((_, index) => (
+              <button
+                key={index}
+                type="button"
+                aria-label={`Show photo ${index + 1}`}
+                aria-current={activeIndex === index ? 'true' : undefined}
+                onClick={event => {
+                  event.stopPropagation();
+                  showImage(index);
+                }}
+                style={{
+                  width: activeIndex === index ? 18 : 7,
+                  height: 7,
+                  flex: '0 0 auto',
+                  padding: 0,
+                  border: 0,
+                  borderRadius: 999,
+                  background: activeIndex === index ? '#fff' : 'rgba(255,255,255,.65)',
+                  cursor: 'pointer'
+                }}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ListingCard({ l }) {
 return (
 <article
@@ -860,10 +1048,9 @@ onClick={() =>
 go('/listing/' + l.id)
 }
 >
-<img
-src={l.images?.[0]}
-onError={imageFallback}
-alt={l.title || 'Rental listing'}
+<ListingImageCarousel
+  images={l.images}
+  title={l.title}
 />
 
   <div className="card-body">
@@ -1142,11 +1329,10 @@ go('/listings')
     )}
   </div>
 
-  <img
-    className="cover"
-    src={listing.images?.[0]}
-    onError={imageFallback}
-    alt={listing.title}
+  <ListingImageCarousel
+    images={listing.images}
+    title={listing.title}
+    variant="detail"
   />
 
   <div className="detail-grid">
