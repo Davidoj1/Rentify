@@ -2130,10 +2130,30 @@ function Dashboard() {
                     </div>
                   )}
 
-                  {b.status === 'rejected' && b.declineReason && (
-                    <p className="muted" style={{ marginTop: 8 }}>
-                      Owner's note: {b.declineReason}
-                    </p>
+                  {b.status === 'rejected' && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: 12,
+                        borderRadius: 12,
+                        background: '#fff7ed',
+                        border: '1px solid #fed7aa'
+                      }}
+                    >
+                      <p style={{ margin: 0, fontWeight: 700, color: '#9a3412' }}>
+                        The owner declined this request.
+                      </p>
+                      {b.declineReason && (
+                        <p className="muted" style={{ margin: '6px 0 0' }}>
+                          Owner's note: {b.declineReason}
+                        </p>
+                      )}
+                      {b.suggestedAvailableDate && (
+                        <p style={{ margin: '6px 0 0', fontWeight: 700 }}>
+                          Suggested next available date: {b.suggestedAvailableDate}
+                        </p>
+                      )}
+                    </div>
                   )}
 
                   {isCompleted && (
@@ -2342,6 +2362,10 @@ const [err, setErr] = useState('');
 const [message, setMessage] = useState('');
 const [loading, setLoading] = useState(true);
 const [actionLoading, setActionLoading] = useState('');
+const [payoutSetupRequired, setPayoutSetupRequired] = useState(false);
+const [declineBookingId, setDeclineBookingId] = useState('');
+const [declineReason, setDeclineReason] = useState('');
+const [suggestedAvailableDate, setSuggestedAvailableDate] = useState('');
 
 useEffect(() => {
   if (user?.role === 'owner' && activeMode !== 'owner') {
@@ -2481,20 +2505,14 @@ async function respondToBooking(bookingId, decision) {
 const booking = bookings.find(b => b.id === bookingId);
 if (!booking) return;
 
-let declineReason = '';
-if (decision === 'decline') {
-  const enteredReason = window.prompt(
-    'Optional: tell the renter why you are declining this request.'
-  );
-  if (enteredReason === null) return;
-  declineReason = enteredReason.trim();
-
-  if (!window.confirm('Decline this booking request?')) return;
+if (decision === 'decline' && !window.confirm('Decline this booking request?')) {
+  return;
 }
 
 setActionLoading(`${bookingId}:${decision}`);
 setErr('');
 setMessage('');
+setPayoutSetupRequired(false);
 
 try {
   const res = await api(
@@ -2502,7 +2520,12 @@ try {
     {
       method: 'PATCH',
       ...(decision === 'decline'
-        ? { body: JSON.stringify({ declineReason }) }
+        ? {
+            body: JSON.stringify({
+              reason: declineReason.trim(),
+              suggestedAvailableDate: suggestedAvailableDate || null
+            })
+          }
         : {})
     }
   );
@@ -2512,13 +2535,24 @@ try {
   }
 
   setBookings(prev => prev.map(b => b.id === bookingId ? res.booking : b));
+  setDeclineBookingId('');
+  setDeclineReason('');
+  setSuggestedAvailableDate('');
   setMessage(
     decision === 'approve'
       ? 'Booking approved. The renter now has 15 minutes to complete payment.'
-      : 'Booking request declined.'
+      : 'Booking request declined. The renter has been notified.'
   );
 } catch (e) {
-  setErr(e.message || `Could not ${decision} the booking request.`);
+  const errorMessage = e.message || `Could not ${decision} the booking request.`;
+  setErr(errorMessage);
+
+  if (
+    decision === 'approve' &&
+    /payout|subaccount|bank account|verify/i.test(errorMessage)
+  ) {
+    setPayoutSetupRequired(true);
+  }
 } finally {
   setActionLoading('');
 }
@@ -2613,6 +2647,30 @@ Owner dashboard </h1>
     <p className="error">
       {err}
     </p>
+  )}
+
+  {payoutSetupRequired && (
+    <div
+      className="info-card"
+      style={{
+        marginBottom: 18,
+        border: '1px solid #99f6e4',
+        background: '#f0fdfa'
+      }}
+    >
+      <strong>Complete your payout setup to approve bookings</strong>
+      <p className="muted" style={{ margin: '8px 0 14px' }}>
+        Rentify needs a verified Paystack payout account before you can approve a booking. Add and verify your bank account, then return here to approve this request.
+      </p>
+      <button
+        type="button"
+        className="wide"
+        onClick={() => go('/payout?return=owner')}
+      >
+        Set up payout account
+        <ArrowRight size={17} />
+      </button>
+    </div>
   )}
 
   {message && (
@@ -2916,13 +2974,96 @@ Owner dashboard </h1>
                       {actionLoading === `${b.id}:approve` ? 'Approving...' : 'Approve Request'}
                     </button>
                     <button
+                      type="button"
                       className="secondary-wide"
                       disabled={Boolean(actionLoading)}
-                      onClick={() => respondToBooking(b.id, 'decline')}
+                      onClick={() => {
+                        setDeclineBookingId(
+                          declineBookingId === b.id ? '' : b.id
+                        );
+                        setDeclineReason('');
+                        setSuggestedAvailableDate('');
+                      }}
                     >
-                      {actionLoading === `${b.id}:decline` ? 'Declining...' : 'Decline Request'}
+                      {declineBookingId === b.id ? 'Close decline form' : 'Decline Request'}
                     </button>
                   </>
+                )}
+
+                {declineBookingId === b.id && b.status === 'pending_owner_approval' && (
+                  <form
+                    onSubmit={e => {
+                      e.preventDefault();
+                      respondToBooking(b.id, 'decline');
+                    }}
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      display: 'grid',
+                      gap: 10,
+                      padding: 14,
+                      marginTop: 10,
+                      border: '1px solid #e2e8f0',
+                      borderRadius: 14,
+                      background: '#f8fafc'
+                    }}
+                  >
+                    <strong>Decline booking request</strong>
+                    <label style={{ display: 'grid', gap: 6, fontSize: 13, fontWeight: 700 }}>
+                      Reason for declining (optional)
+                      <textarea
+                        value={declineReason}
+                        onChange={e => setDeclineReason(e.target.value.slice(0, 500))}
+                        maxLength={500}
+                        rows={3}
+                        placeholder="E.g. The property is undergoing maintenance."
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          padding: 11,
+                          border: '1px solid #cbd5e1',
+                          borderRadius: 10,
+                          font: 'inherit',
+                          resize: 'vertical'
+                        }}
+                      />
+                    </label>
+                    <label style={{ display: 'grid', gap: 6, fontSize: 13, fontWeight: 700 }}>
+                      Suggested next available date (optional)
+                      <input
+                        type="date"
+                        value={suggestedAvailableDate}
+                        min={new Date().toISOString().slice(0, 10)}
+                        onChange={e => setSuggestedAvailableDate(e.target.value)}
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          padding: 11,
+                          border: '1px solid #cbd5e1',
+                          borderRadius: 10,
+                          font: 'inherit'
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={Boolean(actionLoading)}
+                    >
+                      {actionLoading === `${b.id}:decline` ? 'Declining...' : 'Confirm Decline'}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-wide"
+                      disabled={Boolean(actionLoading)}
+                      onClick={() => {
+                        setDeclineBookingId('');
+                        setDeclineReason('');
+                        setSuggestedAvailableDate('');
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </form>
                 )}
 
                 {b.status === 'approved_awaiting_payment' && (
