@@ -1,6 +1,38 @@
-
 const PAYSTACK_BASE = 'https://api.paystack.co';
-const PLATFORM_PERCENTAGE = 4;
+
+/*
+ * Rentify's platform commission is configured once through
+ * PLATFORM_FEE_RATE in backend/.env.
+ *
+ * The value is a decimal rate:
+ *   0.05 = Rentify 5%, owner 95%
+ *
+ * Keep this helper as the single source of truth for both booking
+ * calculations and Paystack subaccount percentage_charge.
+ */
+export function getPlatformFeeRate() {
+  const configuredRate = process.env.PLATFORM_FEE_RATE;
+  const feeRate =
+    configuredRate === undefined || configuredRate === ''
+      ? 0.05
+      : Number(configuredRate);
+
+  if (
+    !Number.isFinite(feeRate) ||
+    feeRate < 0 ||
+    feeRate > 1
+  ) {
+    throw new Error(
+      'PLATFORM_FEE_RATE must be a number between 0 and 1. Use 0.05 for 5%.'
+    );
+  }
+
+  return feeRate;
+}
+
+function getPlatformPercentage() {
+  return Number((getPlatformFeeRate() * 100).toFixed(4));
+}
 
 function getSecretKey() {
   return process.env.PAYSTACK_SECRET_KEY || '';
@@ -49,7 +81,6 @@ async function paystackRequest(endpoint, { method = 'GET', body } = {}) {
 
 /*
  * Returns the current Paystack configuration.
- * Existing behavior preserved.
  */
 export function getPaymentMode() {
   const publicKey = process.env.PAYSTACK_PUBLIC_KEY || '';
@@ -63,7 +94,7 @@ export function getPaymentMode() {
       publicKey.startsWith('pk_live_') ||
       secretKey.startsWith('sk_test_') ||
       secretKey.startsWith('sk_live_'),
-    commissionRate: Number(process.env.PLATFORM_FEE_RATE || 0.04),
+    commissionRate: getPlatformFeeRate(),
     publicKey: publicKey || 'missing_public_key'
   };
 }
@@ -110,8 +141,8 @@ export async function resolveBankAccount({
 /*
  * Create a landlord Paystack subaccount.
  *
- * Rentify receives 4%.
- * Landlord receives 96%.
+ * Rentify receives the configured platform percentage.
+ * The landlord receives the remaining percentage.
  *
  * The bank account is resolved before creating the subaccount.
  */
@@ -148,7 +179,7 @@ export async function createLandlordSubaccount({
     business_name: normalizedBusinessName,
     bank_code: normalizedBankCode,
     account_number: normalizedAccountNumber,
-    percentage_charge: PLATFORM_PERCENTAGE
+    percentage_charge: getPlatformPercentage()
   };
 
   if (email) {
@@ -228,7 +259,7 @@ export async function updateLandlordSubaccount({
     business_name: normalizedBusinessName,
     bank_code: normalizedBankCode,
     account_number: normalizedAccountNumber,
-    percentage_charge: PLATFORM_PERCENTAGE
+    percentage_charge: getPlatformPercentage()
   };
 
   if (email) {
@@ -264,13 +295,45 @@ export async function updateLandlordSubaccount({
 }
 
 /*
+ * Update only the commission percentage on an existing subaccount.
+ *
+ * This is intended for a controlled one-time migration when Rentify's
+ * commission changes. It does not request or modify bank account details.
+ */
+export async function updateLandlordSubaccountCommission(subaccountCode) {
+  const normalizedCode = String(subaccountCode || '').trim();
+
+  if (!/^ACCT_[A-Za-z0-9]+$/.test(normalizedCode)) {
+    throw new Error(
+      'The landlord Paystack subaccount is invalid.'
+    );
+  }
+
+  const subaccount = await paystackRequest(
+    `/subaccount/${encodeURIComponent(normalizedCode)}`,
+    {
+      method: 'PUT',
+      body: {
+        percentage_charge: getPlatformPercentage()
+      }
+    }
+  );
+
+  if (!subaccount?.subaccount_code) {
+    throw new Error(
+      'Paystack did not confirm the subaccount commission update.'
+    );
+  }
+
+  return subaccount;
+}
+
+/*
  * Initialize a Paystack transaction.
  *
- * Existing initialization behavior preserved and extended.
- *
  * When subaccountCode is supplied:
- * - Rentify receives 4%.
- * - Landlord receives 96%.
+ * - Rentify receives its configured commission percentage.
+ * - The landlord receives the remaining percentage.
  * - Rentify's main account bears Paystack processing fees
  *   through bearer: 'account'.
  */
@@ -357,7 +420,6 @@ export async function initializePayment({
 
 /*
  * Verify a Paystack transaction.
- * Existing verification behavior preserved.
  */
 export async function verifyPayment(reference) {
   const secretKey = requireSecretKey();

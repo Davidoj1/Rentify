@@ -9,6 +9,7 @@ import { cleanBooking } from '../utils/format.js';
 
 import {
   getPaymentMode,
+  getPlatformFeeRate,
   initializePayment,
   verifyPayment
 } from '../utils/paystack.js';
@@ -185,10 +186,17 @@ async function expirePendingBookings() {
       status: 'pending_payment',
       $or: [
         { expiresAt: { $lte: now } },
-        { expiresAt: { $exists: false }, createdAt: { $lte: legacyCutoff } }
+        {
+          expiresAt: { $exists: false },
+          createdAt: { $lte: legacyCutoff }
+        }
       ]
     },
-    { $set: { status: 'failed' } }
+    {
+      $set: {
+        status: 'failed'
+      }
+    }
   );
 
   await Booking.updateMany(
@@ -196,9 +204,13 @@ async function expirePendingBookings() {
       status: 'approved_awaiting_payment',
       expiresAt: { $lte: now }
     },
-    { $set: { status: 'expired' } }
+    {
+      $set: {
+        status: 'expired'
+      }
+    }
   );
-  }
+}
 
 /*
 |--------------------------------------------------------------------------
@@ -207,13 +219,16 @@ async function expirePendingBookings() {
 */
 async function expireOwnerApprovalRequests() {
   const now = new Date();
+
   await Booking.updateMany(
     {
       status: 'pending_owner_approval',
       ownerResponseExpiresAt: { $lte: now }
     },
     {
-      $set: { status: 'expired' }
+      $set: {
+        status: 'expired'
+      }
     }
   );
 }
@@ -329,25 +344,45 @@ router.post(
   auth,
   async (req, res) => {
     try {
-      const { listingId, startDate, endDate } = req.body || {};
+      const {
+        listingId,
+        startDate,
+        endDate
+      } = req.body || {};
 
       if (!isValidObjectId(listingId)) {
-        return res.status(400).json({ message: 'Invalid listing ID.' });
+        return res.status(400).json({
+          message: 'Invalid listing ID.'
+        });
       }
 
-      if (!isValidDateOnly(startDate) || !isValidDateOnly(endDate)) {
-        return res.status(400).json({ message: 'Dates must use YYYY-MM-DD format.' });
+      if (
+        !isValidDateOnly(startDate) ||
+        !isValidDateOnly(endDate)
+      ) {
+        return res.status(400).json({
+          message: 'Dates must use YYYY-MM-DD format.'
+        });
       }
 
-      const start = new Date(`${startDate}T00:00:00Z`);
-      const end = new Date(`${endDate}T00:00:00Z`);
+      const start = new Date(
+        `${startDate}T00:00:00Z`
+      );
+
+      const end = new Date(
+        `${endDate}T00:00:00Z`
+      );
 
       if (end <= start) {
-        return res.status(400).json({ message: 'End date must be after start date.' });
+        return res.status(400).json({
+          message: 'End date must be after start date.'
+        });
       }
 
       if (start < startOfTodayUtc()) {
-        return res.status(400).json({ message: 'Booking start date cannot be in the past.' });
+        return res.status(400).json({
+          message: 'Booking start date cannot be in the past.'
+        });
       }
 
       if (start > maxAllowedStartDateUtc()) {
@@ -357,6 +392,7 @@ router.post(
       }
 
       const days = nights(startDate, endDate);
+
       if (days > MAX_BOOKING_DAYS) {
         return res.status(400).json({
           message: `Booking duration cannot exceed ${MAX_BOOKING_DAYS} days.`
@@ -364,40 +400,81 @@ router.post(
       }
 
       const listing = await Listing.findById(listingId);
+
       if (!listing) {
-        return res.status(404).json({ message: 'Listing not found.' });
+        return res.status(404).json({
+          message: 'Listing not found.'
+        });
       }
 
-      if (String(listing.ownerId) === String(req.user._id)) {
-        return res.status(400).json({ message: 'You cannot book your own listing.' });
+      if (
+        String(listing.ownerId) ===
+        String(req.user._id)
+      ) {
+        return res.status(400).json({
+          message: 'You cannot book your own listing.'
+        });
       }
 
       if (listing.available === false) {
-        return res.status(400).json({ message: 'This listing is currently unavailable.' });
+        return res.status(400).json({
+          message: 'This listing is currently unavailable.'
+        });
       }
 
-      if (listing.status && listing.status !== 'active') {
-        return res.status(400).json({ message: 'This listing is not available for booking.' });
+      if (
+        listing.status &&
+        listing.status !== 'active'
+      ) {
+        return res.status(400).json({
+          message: 'This listing is not available for booking.'
+        });
       }
 
       const price = toNumber(listing.price);
+
       if (price === null || price < 0) {
-        return res.status(500).json({ message: 'Listing has an invalid price.' });
+        return res.status(500).json({
+          message: 'Listing has an invalid price.'
+        });
       }
 
-      const feeRate = Number(process.env.PLATFORM_FEE_RATE || 0.04);
-      if (!Number.isFinite(feeRate) || feeRate < 0 || feeRate > 1) {
-        return res.status(500).json({ message: 'Platform fee configuration is invalid.' });
+      /*
+       * Use the shared commission helper.
+       * PLATFORM_FEE_RATE=0.05 means Rentify receives 5%.
+       */
+      let feeRate;
+
+      try {
+        feeRate = getPlatformFeeRate();
+      } catch (configurationError) {
+        console.error(
+          'Platform fee configuration error:',
+          configurationError
+        );
+
+        return res.status(500).json({
+          message: 'Platform fee configuration is invalid.'
+        });
       }
 
-      const subtotal = Math.round(price * days * 100) / 100;
-      const platformFee = Math.round(subtotal * feeRate * 100) / 100;
-      const landlordEarnings = Math.round((subtotal - platformFee) * 100) / 100;
+      const subtotal =
+        Math.round(price * days * 100) / 100;
+
+      const platformFee =
+        Math.round(subtotal * feeRate * 100) / 100;
+
+      const landlordEarnings =
+        Math.round(
+          (subtotal - platformFee) * 100
+        ) / 100;
+
       const total = subtotal;
 
       await expirePendingBookings();
       await expireOwnerApprovalRequests();
-            // Pending owner requests also temporarily block the requested dates.
+
+      // Pending owner requests also temporarily block the requested dates.
       const existingBookings = await Booking.find({
         listingId,
         status: {
@@ -412,7 +489,12 @@ router.post(
       });
 
       const hasOverlap = existingBookings.some(existing =>
-        overlaps(startDate, endDate, existing.startDate, existing.endDate)
+        overlaps(
+          startDate,
+          endDate,
+          existing.startDate,
+          existing.endDate
+        )
       );
 
       if (hasOverlap) {
@@ -421,12 +503,17 @@ router.post(
         });
       }
 
-      const reference = `RNT-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+      const reference =
+        `RNT-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
       const approvalMinutes = Math.max(
         1,
         Number(process.env.OWNER_APPROVAL_MINUTES || 120)
       );
-      const ownerResponseExpiresAt = new Date(Date.now() + approvalMinutes * 60 * 1000);
+
+      const ownerResponseExpiresAt = new Date(
+        Date.now() + approvalMinutes * 60 * 1000
+      );
 
       const booking = await Booking.create({
         listingId: listing._id,
@@ -440,8 +527,9 @@ router.post(
         landlordEarnings,
         total,
         reference,
-        // expiresAt is required by the existing Booking schema. It is
-        // replaced with the 15-minute payment deadline after approval.
+
+        // expiresAt is required by the existing Booking schema.
+        // It is replaced with the 15-minute payment deadline after approval.
         expiresAt: ownerResponseExpiresAt,
         ownerResponseExpiresAt,
         status: 'pending_owner_approval'
@@ -452,18 +540,20 @@ router.post(
         User.findById(req.user._id)
       ]);
 
-      await sendEmailSafely('Owner booking request email', () =>
-        sendOwnerBookingRequestEmail({
-          email: owner?.email,
-          name: owner?.name,
-          bookingReference: booking.reference,
-          listingTitle: listing.title,
-          renterName: renter?.name || req.user.name,
-          startDate,
-          endDate,
-          total: `₦${total.toLocaleString('en-NG')}`,
-          responseDeadline: ownerResponseExpiresAt.toLocaleString('en-NG')
-        })
+      await sendEmailSafely(
+        'Owner booking request email',
+        () =>
+          sendOwnerBookingRequestEmail({
+            email: owner?.email,
+            name: owner?.name,
+            bookingReference: booking.reference,
+            listingTitle: listing.title,
+            renterName: renter?.name || req.user.name,
+            startDate,
+            endDate,
+            total: `₦${total.toLocaleString('en-NG')}`,
+            responseDeadline: ownerResponseExpiresAt.toLocaleString('en-NG')
+          })
       );
 
       return res.status(201).json({
@@ -472,8 +562,14 @@ router.post(
         message: 'Your booking request has been sent to the owner. You can pay after it is approved.'
       });
     } catch (error) {
-      console.error('Create booking request error:', error);
-      return res.status(500).json({ message: 'Could not create booking request.' });
+      console.error(
+        'Create booking request error:',
+        error
+      );
+
+      return res.status(500).json({
+        message: 'Could not create booking request.'
+      });
     }
   }
 );
@@ -488,35 +584,66 @@ router.post(
 router.patch('/:id/approve', auth, async (req, res) => {
   try {
     const bookingId = req.params.id;
+
     if (!isValidObjectId(bookingId)) {
-      return res.status(400).json({ message: 'Invalid booking ID.' });
+      return res.status(400).json({
+        message: 'Invalid booking ID.'
+      });
     }
 
     await expireOwnerApprovalRequests();
 
-    const booking = await Booking.findById(bookingId).populate('listingId');
-    if (!booking) return res.status(404).json({ message: 'Booking not found.' });
+    const booking = await Booking.findById(bookingId)
+      .populate('listingId');
 
-    const isAdmin = req.user.role === 'admin' || req.userRoles?.includes('admin');
-    if (!isAdmin && String(booking.ownerId) !== String(req.user._id)) {
-      return res.status(403).json({ message: 'You are not allowed to approve this booking.' });
+    if (!booking) {
+      return res.status(404).json({
+        message: 'Booking not found.'
+      });
+    }
+
+    const isAdmin =
+      req.user.role === 'admin' ||
+      req.userRoles?.includes('admin');
+
+    if (
+      !isAdmin &&
+      String(booking.ownerId) !== String(req.user._id)
+    ) {
+      return res.status(403).json({
+        message: 'You are not allowed to approve this booking.'
+      });
     }
 
     if (booking.status !== 'pending_owner_approval') {
-      return res.status(409).json({ message: `This request is no longer awaiting approval (${booking.status}).` });
+      return res.status(409).json({
+        message: `This request is no longer awaiting approval (${booking.status}).`
+      });
     }
 
-    if (booking.ownerResponseExpiresAt && new Date(booking.ownerResponseExpiresAt) <= new Date()) {
+    if (
+      booking.ownerResponseExpiresAt &&
+      new Date(booking.ownerResponseExpiresAt) <= new Date()
+    ) {
       booking.status = 'expired';
       await booking.save();
-      return res.status(410).json({ message: 'The owner approval window has expired.' });
+
+      return res.status(410).json({
+        message: 'The owner approval window has expired.'
+      });
     }
 
     await expirePendingBookings();
 
     const otherBookings = await Booking.find({
-      _id: { $ne: booking._id },
-      listingId: booking.listingId?._id || booking.listingId,
+      _id: {
+        $ne: booking._id
+      },
+
+      listingId:
+        booking.listingId?._id ||
+        booking.listingId,
+
       status: {
         $in: [
           'pending_owner_approval',
@@ -529,7 +656,12 @@ router.patch('/:id/approve', auth, async (req, res) => {
     });
 
     const datesTaken = otherBookings.some(existing =>
-      overlaps(booking.startDate, booking.endDate, existing.startDate, existing.endDate)
+      overlaps(
+        booking.startDate,
+        booking.endDate,
+        existing.startDate,
+        existing.endDate
+      )
     );
 
     if (datesTaken) {
@@ -539,25 +671,37 @@ router.patch('/:id/approve', auth, async (req, res) => {
     }
 
     const owner = await User.findById(booking.ownerId);
-    const subaccountCode = owner?.payout?.verified === true
-      ? owner?.payout?.subaccountCode
-      : null;
 
-    if (!subaccountCode || !/^ACCT_[A-Za-z0-9]+$/.test(String(subaccountCode))) {
+    const subaccountCode =
+      owner?.payout?.verified === true
+        ? owner?.payout?.subaccountCode
+        : null;
+
+    if (
+      !subaccountCode ||
+      !/^ACCT_[A-Za-z0-9]+$/.test(String(subaccountCode))
+    ) {
       return res.status(409).json({
         message: 'Complete and verify your Paystack payout setup before approving booking requests.'
       });
     }
 
-    const paymentDeadline = new Date(Date.now() + PAYMENT_HOLD_MINUTES * 60 * 1000);
+    const paymentDeadline = new Date(
+      Date.now() + PAYMENT_HOLD_MINUTES * 60 * 1000
+    );
 
     // Conditional update prevents the same request being approved twice.
     const approved = await Booking.findOneAndUpdate(
       {
         _id: booking._id,
         status: 'pending_owner_approval',
+
         ...(booking.ownerResponseExpiresAt
-          ? { ownerResponseExpiresAt: { $gt: new Date() } }
+          ? {
+              ownerResponseExpiresAt: {
+                $gt: new Date()
+              }
+            }
           : {})
       },
       {
@@ -568,36 +712,56 @@ router.patch('/:id/approve', auth, async (req, res) => {
           expiresAt: paymentDeadline
         }
       },
-      { new: true }
+      {
+        new: true
+      }
     );
 
     if (!approved) {
-      return res.status(409).json({ message: 'This request has already been responded to or has expired.' });
+      return res.status(409).json({
+        message: 'This request has already been responded to or has expired.'
+      });
     }
 
     const renter = await User.findById(booking.renterId);
-    await sendEmailSafely('Renter booking approval email', () =>
-      sendRenterBookingApprovalEmail({
-        email: renter?.email,
-        name: renter?.name,
-        bookingReference: booking.reference,
-        listingTitle: booking.listingId?.title,
-        startDate: booking.startDate,
-        endDate: booking.endDate,
-        total: `₦${booking.total.toLocaleString('en-NG')}`,
-        paymentDeadline: paymentDeadline.toLocaleString('en-NG')
-      })
+
+    await sendEmailSafely(
+      'Renter booking approval email',
+      () =>
+        sendRenterBookingApprovalEmail({
+          email: renter?.email,
+          name: renter?.name,
+          bookingReference: booking.reference,
+          listingTitle: booking.listingId?.title,
+          startDate: booking.startDate,
+          endDate: booking.endDate,
+          total: `₦${booking.total.toLocaleString('en-NG')}`,
+          paymentDeadline: paymentDeadline.toLocaleString('en-NG')
+        })
     );
 
-    const populated = await Booking.findById(approved._id).populate('listingId');
+    const populated = await Booking.findById(
+      approved._id
+    ).populate('listingId');
+
     return res.json({
-      booking: cleanBooking(populated, populated.listingId),
+      booking: cleanBooking(
+        populated,
+        populated.listingId
+      ),
+
       message: 'Booking approved. The renter now has 15 minutes to complete payment.'
     });
   } catch (error) {
-    console.error('Approve booking error:', error);
-    return res.status(500).json({ message: 'Could not approve booking.' });
-    }
+    console.error(
+      'Approve booking error:',
+      error
+    );
+
+    return res.status(500).json({
+      message: 'Could not approve booking.'
+    });
+  }
 });
 
 /*
@@ -611,37 +775,68 @@ router.patch('/:id/approve', auth, async (req, res) => {
 router.patch('/:id/decline', auth, async (req, res) => {
   try {
     const bookingId = req.params.id;
+
     if (!isValidObjectId(bookingId)) {
-      return res.status(400).json({ message: 'Invalid booking ID.' });
+      return res.status(400).json({
+        message: 'Invalid booking ID.'
+      });
     }
 
     await expireOwnerApprovalRequests();
 
-    const booking = await Booking.findById(bookingId).populate('listingId');
-    if (!booking) return res.status(404).json({ message: 'Booking not found.' });
+    const booking = await Booking.findById(bookingId)
+      .populate('listingId');
 
-    const isAdmin = req.user.role === 'admin' || req.userRoles?.includes('admin');
-    if (!isAdmin && String(booking.ownerId) !== String(req.user._id)) {
-      return res.status(403).json({ message: 'You are not allowed to decline this booking.' });
+    if (!booking) {
+      return res.status(404).json({
+        message: 'Booking not found.'
+      });
+    }
+
+    const isAdmin =
+      req.user.role === 'admin' ||
+      req.userRoles?.includes('admin');
+
+    if (
+      !isAdmin &&
+      String(booking.ownerId) !== String(req.user._id)
+    ) {
+      return res.status(403).json({
+        message: 'You are not allowed to decline this booking.'
+      });
     }
 
     if (booking.status !== 'pending_owner_approval') {
-      return res.status(409).json({ message: `This request is no longer awaiting approval (${booking.status}).` });
+      return res.status(409).json({
+        message: `This request is no longer awaiting approval (${booking.status}).`
+      });
     }
 
     const body = req.body || {};
-    const declineReason = String(body.reason || '').trim().slice(0, 500);
-    const suggestedAvailableDate = body.suggestedAvailableDate || null;
 
-    if (suggestedAvailableDate && !isValidDateOnly(suggestedAvailableDate)) {
-      return res.status(400).json({ message: 'Suggested date must use YYYY-MM-DD format.' });
+    const declineReason =
+      String(body.reason || '').trim().slice(0, 500);
+
+    const suggestedAvailableDate =
+      body.suggestedAvailableDate || null;
+
+    if (
+      suggestedAvailableDate &&
+      !isValidDateOnly(suggestedAvailableDate)
+    ) {
+      return res.status(400).json({
+        message: 'Suggested date must use YYYY-MM-DD format.'
+      });
     }
 
     if (
       suggestedAvailableDate &&
-      new Date(`${suggestedAvailableDate}T00:00:00Z`) < startOfTodayUtc()
+      new Date(`${suggestedAvailableDate}T00:00:00Z`) <
+        startOfTodayUtc()
     ) {
-      return res.status(400).json({ message: 'Suggested date cannot be in the past.' });
+      return res.status(400).json({
+        message: 'Suggested date cannot be in the past.'
+      });
     }
 
     const declined = await Booking.findOneAndUpdate(
@@ -658,35 +853,55 @@ router.patch('/:id/decline', auth, async (req, res) => {
           suggestedAvailableDate
         }
       },
-      { new: true }
+      {
+        new: true
+      }
     );
 
     if (!declined) {
-      return res.status(409).json({ message: 'This request has already been responded to.' });
+      return res.status(409).json({
+        message: 'This request has already been responded to.'
+      });
     }
 
     const renter = await User.findById(booking.renterId);
-    await sendEmailSafely('Renter booking declined email', () =>
-      sendRenterBookingDeclinedEmail({
-        email: renter?.email,
-        name: renter?.name,
-        bookingReference: booking.reference,
-        listingTitle: booking.listingId?.title,
-        startDate: booking.startDate,
-        endDate: booking.endDate,
-        declineReason,
-        suggestedAvailableDate
-      })
+
+    await sendEmailSafely(
+      'Renter booking declined email',
+      () =>
+        sendRenterBookingDeclinedEmail({
+          email: renter?.email,
+          name: renter?.name,
+          bookingReference: booking.reference,
+          listingTitle: booking.listingId?.title,
+          startDate: booking.startDate,
+          endDate: booking.endDate,
+          declineReason,
+          suggestedAvailableDate
+        })
     );
 
-    const populated = await Booking.findById(declined._id).populate('listingId');
+    const populated = await Booking.findById(
+      declined._id
+    ).populate('listingId');
+
     return res.json({
-      booking: cleanBooking(populated, populated.listingId),
+      booking: cleanBooking(
+        populated,
+        populated.listingId
+      ),
+
       message: 'Booking request declined. The renter has been notified.'
     });
   } catch (error) {
-    console.error('Decline booking error:', error);
-    return res.status(500).json({ message: 'Could not decline booking.' });
+    console.error(
+      'Decline booking error:',
+      error
+    );
+
+    return res.status(500).json({
+      message: 'Could not decline booking.'
+    });
   }
 });
 
@@ -699,36 +914,63 @@ router.patch('/:id/decline', auth, async (req, res) => {
 */
 router.post('/:id/pay', auth, async (req, res) => {
   let booking = null;
+
   try {
     const bookingId = req.params.id;
+
     if (!isValidObjectId(bookingId)) {
-      return res.status(400).json({ message: 'Invalid booking ID.' });
+      return res.status(400).json({
+        message: 'Invalid booking ID.'
+      });
     }
 
-    booking = await Booking.findById(bookingId).populate('listingId');
-    if (!booking) return res.status(404).json({ message: 'Booking not found.' });
+    booking = await Booking.findById(bookingId)
+      .populate('listingId');
 
-    if (String(booking.renterId) !== String(req.user._id)) {
-      return res.status(403).json({ message: 'You are not allowed to pay for this booking.' });
+    if (!booking) {
+      return res.status(404).json({
+        message: 'Booking not found.'
+      });
+    }
+
+    if (
+      String(booking.renterId) !==
+      String(req.user._id)
+    ) {
+      return res.status(403).json({
+        message: 'You are not allowed to pay for this booking.'
+      });
     }
 
     if (booking.status !== 'approved_awaiting_payment') {
-      return res.status(409).json({ message: 'This booking must be approved by the owner before payment.' });
+      return res.status(409).json({
+        message: 'This booking must be approved by the owner before payment.'
+      });
     }
 
     if (isPaymentHoldExpired(booking)) {
       booking.status = 'expired';
       await booking.save();
-      return res.status(410).json({ message: 'The 15-minute payment window has expired. Please submit a new request.' });
+
+      return res.status(410).json({
+        message: 'The 15-minute payment window has expired. Please submit a new request.'
+      });
     }
 
     const owner = await User.findById(booking.ownerId);
-    const subaccountCode = owner?.payout?.verified === true
-      ? owner?.payout?.subaccountCode
-      : null;
 
-    if (!subaccountCode || !/^ACCT_[A-Za-z0-9]+$/.test(String(subaccountCode))) {
-      return res.status(409).json({ message: 'The landlord payout account is not verified. Please contact the owner.' });
+    const subaccountCode =
+      owner?.payout?.verified === true
+        ? owner?.payout?.subaccountCode
+        : null;
+
+    if (
+      !subaccountCode ||
+      !/^ACCT_[A-Za-z0-9]+$/.test(String(subaccountCode))
+    ) {
+      return res.status(409).json({
+        message: 'The landlord payout account is not verified. Please contact the owner.'
+      });
     }
 
     // Mark as pending_payment before calling Paystack so the existing
@@ -737,18 +979,30 @@ router.post('/:id/pay', auth, async (req, res) => {
       {
         _id: booking._id,
         status: 'approved_awaiting_payment',
-        expiresAt: { $gt: new Date() }
+        expiresAt: {
+          $gt: new Date()
+        }
       },
-      { $set: { status: 'pending_payment' } },
-      { new: true }
+      {
+        $set: {
+          status: 'pending_payment'
+        }
+      },
+      {
+        new: true
+      }
     );
 
     if (!updated) {
-      return res.status(409).json({ message: 'This payment window has expired or payment has already started.' });
+      return res.status(409).json({
+        message: 'This payment window has expired or payment has already started.'
+      });
     }
+
     booking = updated;
 
     let payment;
+
     try {
       payment = await initializePayment({
         email: req.user.email,
@@ -756,9 +1010,13 @@ router.post('/:id/pay', auth, async (req, res) => {
         reference: booking.reference,
         subaccountCode,
         bearer: 'account',
+
         metadata: {
           bookingId: String(booking._id),
-          listingId: String(booking.listingId?._id || booking.listingId),
+          listingId: String(
+            booking.listingId?._id ||
+            booking.listingId
+          ),
           renterId: String(req.user._id),
           ownerId: String(booking.ownerId),
           subtotal: booking.subtotal,
@@ -773,29 +1031,50 @@ router.post('/:id/pay', auth, async (req, res) => {
         !payment.authorization_url ||
         payment.reference !== booking.reference
       ) {
-        throw new Error('Paystack returned an incomplete or mismatched payment response.');
+        throw new Error(
+          'Paystack returned an incomplete or mismatched payment response.'
+        );
       }
     } catch (paymentError) {
-      console.error('Paystack initialization error:', paymentError);
+      console.error(
+        'Paystack initialization error:',
+        paymentError
+      );
+
       booking.status = 'failed';
       await booking.save();
-      return res.status(502).json({ message: 'Could not initialize payment. Please contact support before trying again.' });
+
+      return res.status(502).json({
+        message: 'Could not initialize payment. Please contact support before trying again.'
+      });
     }
 
     return res.json({
-      booking: cleanBooking(booking, booking.listingId),
+      booking: cleanBooking(
+        booking,
+        booking.listingId
+      ),
+
       payment: {
         authorizationUrl: payment.authorization_url,
         accessCode: payment.access_code,
         reference: payment.reference
       },
+
       paymentMode: getPaymentMode()
     });
   } catch (error) {
-    console.error('Initialize approved booking payment error:', error);
-    return res.status(500).json({ message: 'Could not initialize booking payment.' });
+    console.error(
+      'Initialize approved booking payment error:',
+      error
+    );
+
+    return res.status(500).json({
+      message: 'Could not initialize booking payment.'
+    });
   }
 });
+
 /*
 |--------------------------------------------------------------------------
 | POST /api/bookings/verify/:reference
@@ -814,8 +1093,7 @@ router.post(
 
       if (!isValidReference(reference)) {
         return res.status(400).json({
-          message:
-            'Invalid payment reference.'
+          message: 'Invalid payment reference.'
         });
       }
 
@@ -828,15 +1106,11 @@ router.post(
 
       if (!booking) {
         return res.status(404).json({
-          message:
-            'Booking not found.'
+          message: 'Booking not found.'
         });
       }
 
-      /*
-       * Only the renter who created this booking
-       * may verify payment.
-       */
+      // Only the renter who created this booking may verify payment.
       if (
         String(
           booking.renterId?._id ||
@@ -844,14 +1118,11 @@ router.post(
         ) !== String(req.user._id)
       ) {
         return res.status(403).json({
-          message:
-            'You are not allowed to verify this booking.'
+          message: 'You are not allowed to verify this booking.'
         });
       }
 
-      /*
-       * Idempotent handling for already completed payment.
-       */
+      // Idempotent handling for already completed payment.
       if (
         [
           'paid',
@@ -868,7 +1139,6 @@ router.post(
           verification: {
             reference: booking.reference,
             status: 'success',
-
             amount: Math.round(
               booking.total * 100
             )
@@ -876,21 +1146,16 @@ router.post(
         });
       }
 
-      /*
-       * Only pending payments and genuinely expired
-       * payment holds can be verified.
-       *
-       * A failed booking caused by a Paystack
-       * initialization error is not automatically
-       * considered expired.
-       */
+      // Only pending payments and genuinely expired payment holds can be verified.
       const holdExpired =
         isPaymentHoldExpired(booking);
 
-      if (booking.status === 'failed' && !holdExpired) {
+      if (
+        booking.status === 'failed' &&
+        !holdExpired
+      ) {
         return res.status(400).json({
-          message:
-            'This booking failed before its payment hold expired. Please contact Rentify support if you believe a payment was made.'
+          message: 'This booking failed before its payment hold expired. Please contact Rentify support if you believe a payment was made.'
         });
       }
 
@@ -899,17 +1164,14 @@ router.post(
         booking.status !== 'failed'
       ) {
         return res.status(400).json({
-          message:
-            `Cannot verify payment for booking with status ${booking.status}.`
+          message: `Cannot verify payment for booking with status ${booking.status}.`
         });
       }
 
       let verification;
 
       try {
-        verification = await verifyPayment(
-          reference
-        );
+        verification = await verifyPayment(reference);
       } catch (verificationError) {
         console.error(
           'Paystack verification error:',
@@ -917,14 +1179,11 @@ router.post(
         );
 
         return res.status(502).json({
-          message:
-            'Could not verify payment with Paystack. Please try again.'
+          message: 'Could not verify payment with Paystack. Please try again.'
         });
       }
 
-      /*
-       * Paystack transaction must report success.
-       */
+      // Paystack transaction must report success.
       if (verification?.status !== 'success') {
         if (booking.status === 'pending_payment') {
           booking.status = 'failed';
@@ -932,14 +1191,11 @@ router.post(
         }
 
         return res.status(400).json({
-          message:
-            'Paystack payment was not successful.'
+          message: 'Paystack payment was not successful.'
         });
       }
 
-      /*
-       * Reference must match exactly.
-       */
+      // Reference must match exactly.
       if (
         verification.reference !== booking.reference
       ) {
@@ -952,14 +1208,11 @@ router.post(
         );
 
         return res.status(400).json({
-          message:
-            'Payment reference does not match this booking. Please contact Rentify support.'
+          message: 'Payment reference does not match this booking. Please contact Rentify support.'
         });
       }
 
-      /*
-       * Paystack amount is in the smallest currency unit.
-       */
+      // Paystack amount is in the smallest currency unit.
       const expectedAmount = Math.round(
         booking.total * 100
       );
@@ -981,35 +1234,26 @@ router.post(
         );
 
         return res.status(400).json({
-          message:
-            'Payment amount does not match this booking. Please contact Rentify support.'
+          message: 'Payment amount does not match this booking. Please contact Rentify support.'
         });
       }
 
-      /*
-       * When Paystack provides currency, require NGN.
-       */
+      // When Paystack provides currency, require NGN.
       if (
         verification.currency &&
         verification.currency !== 'NGN'
       ) {
         return res.status(400).json({
-          message:
-            'Payment currency does not match this booking. Please contact Rentify support.'
+          message: 'Payment currency does not match this booking. Please contact Rentify support.'
         });
       }
 
-      /*
-       * Check whether the hold has expired now.
-       */
+      // Check whether the hold has expired now.
       const wasExpired =
         isPaymentHoldExpired(booking);
 
       if (wasExpired) {
-        /*
-         * Another booking may have reserved these dates
-         * after this booking's payment hold expired.
-         */
+        // Another booking may have reserved these dates after this booking's hold expired.
         const otherBookings = await Booking.find({
           _id: {
             $ne: booking._id
@@ -1042,35 +1286,25 @@ router.post(
           );
 
         if (datesNowTaken) {
-          /*
-           * Paystack received the money, but the dates
-           * are no longer available.
-           *
-           * Do not mark this booking as paid.
-           * Record the payment for support follow-up.
-           */
+          // Paystack received the money, but the dates are no longer available.
+          // Do not mark this booking as paid. Record the payment for support follow-up.
           booking.paymentReceivedAt = new Date();
 
           await booking.save();
 
           return res.status(409).json({
-            message:
-              'Your payment was received, but the booking hold expired and these dates are no longer available. Please contact Rentify support for assistance with a refund.'
+            message: 'Your payment was received, but the booking hold expired and these dates are no longer available. Please contact Rentify support for assistance with a refund.'
           });
         }
       }
 
-      /*
-       * Payment is verified and the dates are still free.
-       */
+      // Payment is verified and the dates are still free.
       booking.status = 'paid';
       booking.paidAt = new Date();
 
       await booking.save();
 
-      /*
-       * Existing system message.
-       */
+      // Existing system message.
       const existingSystemMessage =
         await Message.findOne({
           bookingId: booking._id,
@@ -1080,59 +1314,44 @@ router.post(
       if (!existingSystemMessage) {
         await Message.create({
           bookingId: booking._id,
-          listingId: booking.listingId?._id ||
+
+          listingId:
+            booking.listingId?._id ||
             booking.listingId,
 
           from: 'system',
 
-          text:
-            'Booking payment confirmed. Please keep communication on Rentify for safety and support.'
+          text: 'Booking payment confirmed. Please keep communication on Rentify for safety and support.'
         });
       }
 
-      /*
-       * Renter payment confirmation email.
-       * Email failure must never break successful payment.
-       */
+      // Renter payment confirmation email.
+      // Email failure must never break successful payment.
       await sendEmailSafely(
         'Payment confirmation email',
         () =>
           sendPaymentConfirmationEmail({
             email: booking.renterId?.email,
             name: booking.renterId?.name,
-
-            bookingReference:
-              booking.reference,
-
-            listingTitle:
-              booking.listingId?.title,
-
+            bookingReference: booking.reference,
+            listingTitle: booking.listingId?.title,
             startDate: booking.startDate,
             endDate: booking.endDate,
             total: booking.total
           })
       );
 
-      /*
-       * Owner new paid booking email.
-       * Email failure must never break successful payment.
-       */
+      // Owner new paid booking email.
+      // Email failure must never break successful payment.
       await sendEmailSafely(
         'Owner new booking email',
         () =>
           sendOwnerNewBookingEmail({
             email: booking.ownerId?.email,
             name: booking.ownerId?.name,
-
-            bookingReference:
-              booking.reference,
-
-            listingTitle:
-              booking.listingId?.title,
-
-            renterName:
-              booking.renterId?.name,
-
+            bookingReference: booking.reference,
+            listingTitle: booking.listingId?.title,
+            renterName: booking.renterId?.name,
             startDate: booking.startDate,
             endDate: booking.endDate,
             total: booking.total
@@ -1158,12 +1377,12 @@ router.post(
       );
 
       return res.status(500).json({
-        message:
-          'Could not verify booking payment.'
+        message: 'Could not verify booking payment.'
       });
     }
   }
 );
+
 /*
 |--------------------------------------------------------------------------
 | PATCH /api/bookings/:id/status
@@ -1185,27 +1404,23 @@ router.patch(
 
       if (!isValidObjectId(bookingId)) {
         return res.status(400).json({
-          message:
-            'Invalid booking ID.'
+          message: 'Invalid booking ID.'
         });
       }
 
       const body = req.body || {};
-
       const requestedStatus = body.status;
 
       const booking =
         await Booking.findById(bookingId);
-              if (!booking) {
+
+      if (!booking) {
         return res.status(404).json({
-          message:
-            'Booking not found.'
+          message: 'Booking not found.'
         });
       }
 
-      /*
-       * Only owner/admin can manage booking status.
-       */
+      // Only owner/admin can manage booking status.
       const isAdmin =
         req.user.role === 'admin' ||
         req.userRoles?.includes('admin');
@@ -1216,8 +1431,7 @@ router.patch(
 
       if (!isAdmin && !isOwner) {
         return res.status(403).json({
-          message:
-            'You are not allowed to update this booking.'
+          message: 'You are not allowed to update this booking.'
         });
       }
 
@@ -1228,13 +1442,10 @@ router.patch(
       ];
 
       if (
-        !allowedStatuses.includes(
-          requestedStatus
-        )
+        !allowedStatuses.includes(requestedStatus)
       ) {
         return res.status(400).json({
-          message:
-            'Invalid booking status.'
+          message: 'Invalid booking status.'
         });
       }
 
@@ -1263,21 +1474,18 @@ router.patch(
 
       if (!validTransition) {
         return res.status(400).json({
-          message:
-            `Cannot change booking status from ${booking.status} to ${requestedStatus}`
+          message: `Cannot change booking status from ${booking.status} to ${requestedStatus}`
         });
       }
 
       /*
-       * A paid booking whose rental period has already
-       * ended cannot be confirmed after the fact.
+       * A paid booking whose rental period has already ended
+       * cannot be confirmed after the fact.
        */
       if (
         requestedStatus === 'confirmed' &&
         booking.status === 'paid' &&
-        new Date(
-          `${booking.endDate}T00:00:00Z`
-        ) <= new Date()
+        new Date(`${booking.endDate}T00:00:00Z`) <= new Date()
       ) {
         booking.status = 'completed';
       } else {
@@ -1290,9 +1498,7 @@ router.patch(
       await booking.populate('renterId');
       await booking.populate('ownerId');
 
-      /*
-       * Notify renter about booking lifecycle changes.
-       */
+      // Notify renter about booking lifecycle changes.
       if (
         [
           'confirmed',
@@ -1304,58 +1510,30 @@ router.patch(
           `Renter ${booking.status} email`,
           () =>
             sendBookingStatusEmail({
-              email:
-                booking.renterId?.email,
-
-              name:
-                booking.renterId?.name,
-
-              bookingReference:
-                booking.reference,
-
-              listingTitle:
-                booking.listingId?.title,
-
-              status:
-                booking.status,
-
-              startDate:
-                booking.startDate,
-
-              endDate:
-                booking.endDate
+              email: booking.renterId?.email,
+              name: booking.renterId?.name,
+              bookingReference: booking.reference,
+              listingTitle: booking.listingId?.title,
+              status: booking.status,
+              startDate: booking.startDate,
+              endDate: booking.endDate
             })
         );
       }
 
-      /*
-       * Notify owner when a booking is cancelled.
-       */
+      // Notify owner when a booking is cancelled.
       if (booking.status === 'cancelled') {
         await sendEmailSafely(
           'Owner cancellation email',
           () =>
             sendBookingStatusEmail({
-              email:
-                booking.ownerId?.email,
-
-              name:
-                booking.ownerId?.name,
-
-              bookingReference:
-                booking.reference,
-
-              listingTitle:
-                booking.listingId?.title,
-
-              status:
-                booking.status,
-
-              startDate:
-                booking.startDate,
-
-              endDate:
-                booking.endDate
+              email: booking.ownerId?.email,
+              name: booking.ownerId?.name,
+              bookingReference: booking.reference,
+              listingTitle: booking.listingId?.title,
+              status: booking.status,
+              startDate: booking.startDate,
+              endDate: booking.endDate
             })
         );
       }
@@ -1373,8 +1551,7 @@ router.patch(
       );
 
       return res.status(500).json({
-        message:
-          'Could not update booking status.'
+        message: 'Could not update booking status.'
       });
     }
   }
