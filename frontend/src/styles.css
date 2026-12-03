@@ -1967,3 +1967,215 @@ textarea:focus-visible {
   .grid, .owner-list { grid-template-columns: minmax(0, 1fr) !important; }
   .catgrid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
+
+/* ========================================
+   RENTIFY ADMIN DASHBOARD
+======================================== */
+
+.admin-page {
+  width: min(1180px, 100%);
+  margin: 0 auto;
+  padding: 32px 22px 60px;
+  color: #172033;
+}
+
+.admin-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 28px;
+}
+
+.admin-eyebrow {
+  color: #0f766e;
+  font-size: 11px;
+  font-weight: 850;
+  letter-spacing: .12em;
+}
+
+.admin-heading h1 {
+  margin: 7px 0;
+  font-size: clamp(27px, 4vw, 36px);
+  font-weight: 850;
+  letter-spacing: -.04em;
+}
+
+.admin-heading p,
+.admin-note {
+  color: #64748b;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.admin-refresh {
+  border: 0;
+  border-radius: 999px;
+  padding: 12px 19px;
+  background: #0f766e;
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.admin-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.admin-stat-card,
+.admin-finance-card,
+.admin-section {
+  border: 1px solid #e5eaf0;
+  border-radius: 17px;
+  background: #fff;
+  padding: 20px;
+}
+
+.admin-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.admin-stat-card span,
+.admin-finance-card span,
+.admin-status-grid span {
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.admin-stat-card strong {
+  font-size: 29px;
+  font-weight: 850;
+  letter-spacing: -.04em;
+}
+
+.admin-section {
+  margin-top: 20px;
+}
+
+.admin-section h2 {
+  margin: 0 0 14px;
+  font-size: 19px;
+  font-weight: 850;
+}
+
+.admin-finance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.admin-finance-card {
+  background: #f8fafc;
+}
+
+.admin-finance-card strong {
+  display: block;
+  margin-top: 10px;
+  font-size: clamp(19px, 2.5vw, 25px);
+  font-weight: 850;
+  overflow-wrap: anywhere;
+}
+
+.admin-category-list,
+.admin-booking-status {
+  display: grid;
+  gap: 0;
+}
+
+.admin-category-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  padding: 13px 2px;
+  border-bottom: 1px solid #edf0f4;
+  font-size: 14px;
+  text-transform: capitalize;
+}
+
+.admin-category-row:last-child {
+  border-bottom: 0;
+}
+
+.admin-category-row strong {
+  font-weight: 850;
+}
+
+.admin-status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.admin-status-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 16px;
+  border-radius: 13px;
+  background: #f8fafc;
+}
+
+.admin-status-grid strong {
+  font-size: 25px;
+  font-weight: 850;
+}
+
+.admin-warning,
+.admin-error {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.admin-warning {
+  background: #fff7ed;
+  color: #9a3412;
+  border: 1px solid #fed7aa;
+}
+
+.admin-error {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+@media (max-width: 700px) {
+  .admin-page {
+    padding: 24px 15px 45px;
+  }
+
+  .admin-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .admin-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 11px;
+  }
+
+  .admin-stat-card {
+    padding: 16px;
+  }
+
+  .admin-stat-card strong {
+    font-size: 25px;
+  }
+
+  .admin-finance-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-status-grid {
+    grid-template-columns: 1fr;
+  }
+}

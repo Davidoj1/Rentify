@@ -446,6 +446,15 @@ Rentify<span>.ng</span> </div>
           </a>
         )}
 
+        {user && (
+          (user.role === 'admin' ||
+            (Array.isArray(user.roles) && user.roles.includes('admin'))) && (
+            <a onClick={() => nav('/admin')}>
+              Admin dashboard
+            </a>
+          )
+        )}
+
         {user?.role === 'owner' && (
           <div style={{ margin: '4px 0 8px', padding: 10, borderRadius: 16, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
             <div style={{ fontSize: 12, fontWeight: 800, color: '#64748b', marginBottom: 7, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
@@ -4913,6 +4922,216 @@ onClick={() => go('/')}
 
 );
 }
+function AdminDashboard() {
+  const { user } = useAuth();
+
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const roles = Array.isArray(user?.roles) && user.roles.length
+    ? user.roles
+    : [user?.role || ''];
+
+  const isAdmin = user?.role === 'admin' || roles.includes('admin');
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadOverview() {
+      try {
+        setLoading(true);
+        setError('');
+
+        const result = await api('/admin/overview');
+
+        if (!cancelled) {
+          setOverview(result.overview);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.message || 'Could not load the admin dashboard.');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    loadOverview();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin]);
+
+  if (!user) {
+    return (
+      <section className="admin-page">
+        <h1>Admin dashboard</h1>
+        <p>Please sign in with an administrator account.</p>
+        <button onClick={() => go('/auth')}>Sign in</button>
+      </section>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <section className="admin-page">
+        <h1>Access restricted</h1>
+        <p>This page is only available to Rentify administrators.</p>
+        <button onClick={() => go('/')}>Return home</button>
+      </section>
+    );
+  }
+
+  if (loading) {
+    return (
+      <section className="admin-page">
+        <h1>Admin dashboard</h1>
+        <p>Loading Rentify statistics...</p>
+      </section>
+    );
+  }
+
+  if (error) {
+    return (
+      <section className="admin-page">
+        <h1>Admin dashboard</h1>
+        <div className="admin-error">{error}</div>
+        <button onClick={() => location.reload()}>Try again</button>
+      </section>
+    );
+  }
+
+  if (!overview) return null;
+
+  const { users, listings, bookings, finance } = overview;
+
+  const stats = [
+    { label: 'Registered users', value: users.total },
+    { label: 'Asset owners', value: users.owners },
+    { label: 'Total listings', value: listings.total },
+    { label: 'Active listings', value: listings.active },
+    { label: 'Total bookings', value: bookings.total },
+    { label: 'Paid bookings', value: bookings.paid }
+  ];
+
+  return (
+    <section className="admin-page">
+      <div className="admin-heading">
+        <div>
+          <span className="admin-eyebrow">RENTIFY MANAGEMENT</span>
+          <h1>Admin dashboard</h1>
+          <p>Monitor users, listings, bookings and platform finances.</p>
+        </div>
+
+        <button
+          className="admin-refresh"
+          onClick={() => location.reload()}
+        >
+          Refresh data
+        </button>
+      </div>
+
+      <div className="admin-stats">
+        {stats.map(item => (
+          <div className="admin-stat-card" key={item.label}>
+            <span>{item.label}</span>
+            <strong>{Number(item.value || 0).toLocaleString('en-NG')}</strong>
+          </div>
+        ))}
+      </div>
+
+      <div className="admin-section">
+        <h2>Platform finances</h2>
+        <p className="admin-note">
+          These figures are based on bookings with verified payment timestamps.
+        </p>
+
+        <div className="admin-finance-grid">
+          <div className="admin-finance-card">
+            <span>Gross booking value</span>
+            <strong>{money(finance.grossBookingValue)}</strong>
+          </div>
+
+          <div className="admin-finance-card">
+            <span>Platform commission</span>
+            <strong>{money(finance.platformCommission)}</strong>
+          </div>
+
+          <div className="admin-finance-card">
+            <span>Asset owners' earnings</span>
+            <strong>{money(finance.ownerEarnings)}</strong>
+          </div>
+        </div>
+
+        <p className="admin-note">
+          Platform commission is not net profit. Payment processing fees and
+          operating expenses are not deducted here.
+        </p>
+
+        {finance.latePaymentRecordsNeedingReview > 0 && (
+          <div className="admin-warning">
+            {finance.latePaymentRecordsNeedingReview} late payment record(s)
+            need review.
+          </div>
+        )}
+      </div>
+
+      <div className="admin-section">
+        <h2>Listings by category</h2>
+
+        <div className="admin-category-list">
+          {listings.byCategory.map(item => (
+            <div className="admin-category-row" key={item.category}>
+              <span>{item.category}</span>
+              <strong>{Number(item.count || 0).toLocaleString('en-NG')}</strong>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="admin-section">
+        <h2>Listing status</h2>
+
+        <div className="admin-status-grid">
+          <div>
+            <span>Pending</span>
+            <strong>{listings.byStatus.pending}</strong>
+          </div>
+          <div>
+            <span>Active</span>
+            <strong>{listings.byStatus.active}</strong>
+          </div>
+          <div>
+            <span>Suspended</span>
+            <strong>{listings.byStatus.suspended}</strong>
+          </div>
+        </div>
+      </div>
+
+      <div className="admin-section">
+        <h2>Booking status</h2>
+
+        <div className="admin-booking-status">
+          {Object.entries(bookings.byStatus).map(([status, count]) => (
+            <div className="admin-category-row" key={status}>
+              <span>{status.replaceAll('_', ' ')}</span>
+              <strong>{Number(count || 0).toLocaleString('en-NG')}</strong>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function App() {
 const route =
@@ -4978,6 +5197,10 @@ if (
 route === '/dashboard'
 ) {
 page = <Dashboard />;
+}
+
+if (route === '/admin') {
+  page = <AdminDashboard />;
 }
 
 if (
