@@ -87,16 +87,23 @@ const PORT = process.env.PORT || 5000;
 
 const MONGO_URI = process.env.MONGO_URI;
 
+
 async function start() {
   try {
     if (!MONGO_URI) {
       console.warn(
-        '⚠️ MONGO_URI is missing. Add it to backend/.env before launch.'
+        'MONGO_URI is missing. Add it to backend/.env before launch.'
       );
     } else {
       await mongoose.connect(MONGO_URI);
 
-      console.log('MongoDB connected ✅');
+      console.log('MongoDB connected');
+
+      const topology = mongoose.connection.client.topology.description;
+
+      console.log('MongoDB topology:', topology.type);
+      console.log('MongoDB replica set:', topology.setName || 'Not reported');
+      console.log('MongoDB server count:', topology.servers.size);
 
       await seedDefaultData();
     }
