@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 
 import Listing, {
   LISTING_CATEGORIES
@@ -136,6 +137,32 @@ function validateCategory(category) {
 
   return '';
 }
+
+function isValidDateOnly(value) {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) {
+    return false;
+  }
+
+  const date = new Date(`${value}T00:00:00.000Z`);
+
+  return (
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString().slice(0, 10) === value
+  );
+}
+
+function isAdminUser(user, userRoles) {
+  return (
+    user?.role === 'admin' ||
+    user?.roles?.includes('admin') ||
+    userRoles?.includes('admin')
+  );
+}
+
+
 /*
  * GET /api/listings/host/:id
  * Public host profile + active listings
@@ -304,53 +331,406 @@ router.get('/', async (req, res) => {
     });
   }
 });
+
 /*
- * GET /api/listings/host/:id
- * Public host profile + active/available listings
+ * GET /api/listings/:id/availability
+ * Owner/admin calendar data:
+ * - Manual availability blocks
+ * - Active Rentify bookings
  */
-router.get('/host/:id', async (req, res) => {
-  try {
-    if (!isValidObjectId(req.params.id)) {
-      return res.status(400).json({
-        message: 'Invalid host ID.'
+router.get(
+  '/:id/availability',
+  auth,
+  async (req, res) => {
+    try {
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: 'Invalid listing ID.'
+        });
+      }
+
+      const listing = await Listing.findById(
+        req.params.id
+      );
+
+      if (!listing) {
+        return res.status(404).json({
+          message: 'Listing not found.'
+        });
+      }
+
+      const isAdmin = isAdminUser(
+        req.user,
+        req.userRoles
+      );
+
+      if (
+        String(listing.ownerId) !== String(req.user._id) &&
+        !isAdmin
+      ) {
+        return res.status(403).json({
+          message: 'You can only view availability for your own listings.'
+        });
+      }
+
+      const activeStatuses = [
+        'pending_owner_approval',
+        'approved_awaiting_payment',
+        'pending_payment',
+        'paid',
+        'confirmed'
+      ];
+
+      const bookings = await Booking.find({
+        listingId: listing._id,
+        status: { $in: activeStatuses }
+      })
+        .select('_id startDate endDate status')
+        .sort({ startDate: 1 });
+
+      const blocks = [
+        ...(listing.availabilityBlocks || [])
+      ].sort((a, b) =>
+        a.startDate.localeCompare(b.startDate)
+      );
+
+      return res.json({
+        listingId: String(listing._id),
+        availabilityVersion: listing.availabilityVersion || 0,
+        blocks,
+        bookings: bookings.map(booking => ({
+          id: String(booking._id),
+          startDate: booking.startDate,
+          endDate: booking.endDate,
+          status: booking.status
+        }))
+      });
+    } catch (error) {
+      console.error(
+        'Get listing availability error:',
+        error
+      );
+
+      return res.status(500).json({
+        message: 'Could not load listing availability.'
       });
     }
-
-    const host = await User.findById(req.params.id);
-
-    if (!host) {
-      return res.status(404).json({
-        message: 'Host not found.'
-      });
-    }
-
-    const listings = await Listing.find({
-      ownerId: host._id,
-      available: true,
-      status: 'active'
-    }).sort({
-      createdAt: -1
-    });
-
-    res.json({
-      host: {
-        id: String(host._id),
-        name: host.name,
-        avatar: host.avatar || '',
-        bio: host.bio || '',
-        role: host.role,
-        verified: host.verified
-      },
-      listings: listings.map(cleanListing)
-    });
-  } catch (error) {
-    console.error('Get public host profile error:', error);
-
-    res.status(500).json({
-      message: 'Could not load host profile.'
-    });
   }
-});
+);
+
+
+/*
+ * POST /api/listings/:id/availability-blocks
+ * Add a manual owner availability block.
+ */
+router.post(
+  '/:id/availability-blocks',
+  auth,
+  async (req, res) => {
+    let session;
+
+    try {
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(400).json({
+          message: 'Invalid listing ID.'
+        });
+      }
+
+      const {
+        startDate,
+        endDate,
+        type,
+        note = ''
+      } = req.body || {};
+
+      if (
+        !isValidDateOnly(startDate) ||
+        !isValidDateOnly(endDate)
+      ) {
+        return res.status(400).json({
+          message: 'Start date and end date must be valid dates in YYYY-MM-DD format.'
+        });
+      }
+
+      if (endDate <= startDate) {
+        return res.status(400).json({
+          message: 'End date must be after start date.'
+        });
+      }
+
+      const allowedTypes = [
+        'booked',
+        'blocked',
+        'maintenance'
+      ];
+
+      if (!allowedTypes.includes(type)) {
+        return res.status(400).json({
+          message: 'Block type must be booked, blocked or maintenance.'
+        });
+      }
+
+      if (
+        typeof note !== 'string' ||
+        note.trim().length > 300
+      ) {
+        return res.status(400).json({
+          message: 'Note must be text and must not exceed 300 characters.'
+        });
+      }
+
+      const isAdmin = isAdminUser(
+        req.user,
+        req.userRoles
+      );
+
+      const activeStatuses = [
+        'pending_owner_approval',
+        'approved_awaiting_payment',
+        'pending_payment',
+        'paid',
+        'confirmed'
+      ];
+
+      session = await mongoose.startSession();
+
+      let result = null;
+
+      await session.withTransaction(async () => {
+        result = null;
+
+        const listing = await Listing.findById(
+          req.params.id
+        ).session(session);
+
+        if (!listing) {
+          result = {
+            status: 404,
+            message: 'Listing not found.'
+          };
+          return;
+        }
+
+        if (
+          String(listing.ownerId) !==
+            String(req.user._id) &&
+          !isAdmin
+        ) {
+          result = {
+            status: 403,
+            message: 'You can only manage availability for your own listings.'
+          };
+          return;
+        }
+
+        const conflictingBooking = await Booking.findOne({
+          listingId: listing._id,
+          status: { $in: activeStatuses },
+          startDate: { $lt: endDate },
+          endDate: { $gt: startDate }
+        })
+          .select('_id')
+          .session(session);
+
+        if (conflictingBooking) {
+          result = {
+            status: 409,
+            message: 'These dates overlap with an existing Rentify booking.'
+          };
+          return;
+        }
+
+        const newBlock = {
+          startDate,
+          endDate,
+          type,
+          note: note.trim(),
+          createdBy: req.user._id,
+          createdAt: new Date()
+        };
+
+        const listingFilter = {
+          _id: listing._id,
+          availabilityBlocks: {
+            $not: {
+              $elemMatch: {
+                startDate: { $lt: endDate },
+                endDate: { $gt: startDate }
+              }
+            }
+          }
+        };
+
+        if (!isAdmin) {
+          listingFilter.ownerId = req.user._id;
+        }
+
+        const updatedListing = await Listing.findOneAndUpdate(
+          listingFilter,
+          {
+            $inc: {
+              availabilityVersion: 1
+            },
+            $push: {
+              availabilityBlocks: newBlock
+            }
+          },
+          {
+            new: true,
+            runValidators: true,
+            session
+          }
+        );
+
+        if (!updatedListing) {
+          result = {
+            status: 409,
+            message: 'These dates overlap with another availability block. Refresh the calendar and try again.'
+          };
+          return;
+        }
+
+        result = {
+          status: 201,
+          message: 'Availability block added successfully.',
+          block: updatedListing.availabilityBlocks[
+            updatedListing.availabilityBlocks.length - 1
+          ]
+        };
+      });
+
+      if (result?.status !== 201) {
+        return res.status(result?.status || 500).json({
+          message: result?.message || 'Could not add availability block.'
+        });
+      }
+
+      return res.status(201).json({
+        message: result.message,
+        block: result.block
+      });
+    } catch (error) {
+      console.error(
+        'Create availability block error:',
+        error
+      );
+
+      return res.status(500).json({
+        message: 'Could not add availability block.'
+      });
+    } finally {
+      if (session) {
+        await session.endSession();
+      }
+    }
+  }
+);
+
+
+/*
+ * DELETE /api/listings/:id/availability-blocks/:blockId
+ * Remove an owner-created availability block.
+ */
+router.delete(
+  '/:id/availability-blocks/:blockId',
+  auth,
+  async (req, res) => {
+    try {
+      const { id, blockId } = req.params;
+
+      if (
+        !isValidObjectId(id) ||
+        !isValidObjectId(blockId)
+      ) {
+        return res.status(400).json({
+          message: 'Invalid listing ID or availability block ID.'
+        });
+      }
+
+      const listing = await Listing.findById(id);
+
+      if (!listing) {
+        return res.status(404).json({
+          message: 'Listing not found.'
+        });
+      }
+
+      const isAdmin = isAdminUser(
+        req.user,
+        req.userRoles
+      );
+
+      if (
+        String(listing.ownerId) !==
+          String(req.user._id) &&
+        !isAdmin
+      ) {
+        return res.status(403).json({
+          message: 'You can only manage availability for your own listings.'
+        });
+      }
+
+      const blockExists =
+        listing.availabilityBlocks.some(
+          block => String(block._id) === blockId
+        );
+
+      if (!blockExists) {
+        return res.status(404).json({
+          message: 'Availability block not found.'
+        });
+      }
+
+      const listingFilter = {
+        _id: listing._id
+      };
+
+      if (!isAdmin) {
+        listingFilter.ownerId = req.user._id;
+      }
+
+      const updateResult = await Listing.updateOne(
+        {
+          ...listingFilter,
+          availabilityBlocks: {
+            $elemMatch: {
+              _id: blockId
+            }
+          }
+        },
+        {
+          $pull: {
+            availabilityBlocks: {
+              _id: blockId
+            }
+          },
+          $inc: {
+            availabilityVersion: 1
+          }
+        }
+      );
+
+      if (updateResult.modifiedCount === 0) {
+        return res.status(404).json({
+          message: 'Availability block not found or has already been removed.'
+        });
+      }
+
+      return res.json({
+        message: 'Availability block removed successfully.'
+      });
+    } catch (error) {
+      console.error(
+        'Delete availability block error:',
+        error
+      );
+
+      return res.status(500).json({
+        message: 'Could not remove availability block.'
+      });
+    }
+  }
+);
 
 /*
  * GET /api/listings/:id
@@ -577,14 +957,14 @@ router.put('/:id', auth, async (req, res) => {
       });
     }
 
+    const isAdmin = isAdminUser(req.user, req.userRoles);
+
     if (
-      String(listing.ownerId) !==
-        String(req.user._id) &&
-      req.user.role !== 'admin'
+      String(listing.ownerId) !== String(req.user._id) &&
+      !isAdmin
     ) {
       return res.status(403).json({
-        message:
-          'You can only edit your own listings.'
+        message: 'You can only edit your own listings.'
       });
     }
 
@@ -765,16 +1145,19 @@ router.delete('/:id', auth, async (req, res) => {
       });
     }
 
-    if (
-      String(listing.ownerId) !==
-        String(req.user._id) &&
-      req.user.role !== 'admin'
-    ) {
-      return res.status(403).json({
-        message:
-          'You can only delete your own listings.'
-      });
-    }
+    const isAdmin = isAdminUser(
+        req.user,
+        req.userRoles
+      );
+
+      if (
+        String(listing.ownerId) !== String(req.user._id) &&
+        !isAdmin
+      ) {
+        return res.status(403).json({
+          message:'You can only delete your own listings.'
+        });
+      }
 
     const bookingHistory =
       await Booking.exists({

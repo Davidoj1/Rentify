@@ -483,7 +483,8 @@ export async function sendOwnerBookingRequestEmail({
   startDate,
   endDate,
   total,
-  responseDeadline
+  responseDeadline,
+  bookingUrl
 }) {
   return sendEmail({
     to: email,
@@ -543,10 +544,25 @@ export async function sendOwnerBookingRequestEmail({
           this request.
         </p>
 
-        <p>
-          Sign in to Rentify and open your Hosting dashboard
-          to respond.
-        </p>
+        ${
+          bookingUrl
+            ? `
+              <p style="margin:24px 0">
+                <a
+                  href="${escapeHtml(bookingUrl)}"
+                  style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;padding:14px 22px;border-radius:8px;font-weight:bold"
+                >
+                  Review booking request
+                </a>
+              </p>
+            `
+            : `
+              <p>
+                Sign in to Rentify and open your Hosting dashboard
+                to respond.
+              </p>
+            `
+        }
       `
     })
   });

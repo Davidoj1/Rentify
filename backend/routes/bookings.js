@@ -1,4 +1,5 @@
 import express from 'express';
+import mongoose from 'mongoose';
 
 import Booking from '../models/Booking.js';
 import Listing from '../models/Listing.js';
@@ -57,6 +58,24 @@ const overlaps = (
 ) =>
   startA < endB &&
   endA > startB;
+
+
+function hasAvailabilityBlockOverlap(
+  listing,
+  startDate,
+  endDate
+) {
+  return (listing?.availabilityBlocks || []).some(
+    block =>
+      overlaps(
+        startDate,
+        endDate,
+        block.startDate,
+        block.endDate
+      )
+  );
+}
+
 
 function isValidObjectId(value) {
   return /^[a-f\d]{24}$/i.test(
@@ -332,6 +351,7 @@ router.get(
   }
 );
 
+
 /*
 |--------------------------------------------------------------------------
 | POST /api/bookings
@@ -343,6 +363,8 @@ router.post(
   '/',
   auth,
   async (req, res) => {
+    let session;
+
     try {
       const {
         listingId,
@@ -365,13 +387,8 @@ router.post(
         });
       }
 
-      const start = new Date(
-        `${startDate}T00:00:00Z`
-      );
-
-      const end = new Date(
-        `${endDate}T00:00:00Z`
-      );
+      const start = new Date(`${startDate}T00:00:00Z`);
+      const end = new Date(`${endDate}T00:00:00Z`);
 
       if (end <= start) {
         return res.status(400).json({
@@ -399,50 +416,6 @@ router.post(
         });
       }
 
-      const listing = await Listing.findById(listingId);
-
-      if (!listing) {
-        return res.status(404).json({
-          message: 'Listing not found.'
-        });
-      }
-
-      if (
-        String(listing.ownerId) ===
-        String(req.user._id)
-      ) {
-        return res.status(400).json({
-          message: 'You cannot book your own listing.'
-        });
-      }
-
-      if (listing.available === false) {
-        return res.status(400).json({
-          message: 'This listing is currently unavailable.'
-        });
-      }
-
-      if (
-        listing.status &&
-        listing.status !== 'active'
-      ) {
-        return res.status(400).json({
-          message: 'This listing is not available for booking.'
-        });
-      }
-
-      const price = toNumber(listing.price);
-
-      if (price === null || price < 0) {
-        return res.status(500).json({
-          message: 'Listing has an invalid price.'
-        });
-      }
-
-      /*
-       * Use the shared commission helper.
-       * PLATFORM_FEE_RATE=0.05 means Rentify receives 5%.
-       */
       let feeRate;
 
       try {
@@ -458,50 +431,16 @@ router.post(
         });
       }
 
-      const subtotal =
-        Math.round(price * days * 100) / 100;
-
-      const platformFee =
-        Math.round(subtotal * feeRate * 100) / 100;
-
-      const landlordEarnings =
-        Math.round(
-          (subtotal - platformFee) * 100
-        ) / 100;
-
-      const total = subtotal;
-
       await expirePendingBookings();
       await expireOwnerApprovalRequests();
 
-      // Pending owner requests also temporarily block the requested dates.
-      const existingBookings = await Booking.find({
-        listingId,
-        status: {
-          $in: [
-            'pending_owner_approval',
-            'approved_awaiting_payment',
-            'pending_payment',
-            'paid',
-            'confirmed'
-          ]
-        }
-      });
-
-      const hasOverlap = existingBookings.some(existing =>
-        overlaps(
-          startDate,
-          endDate,
-          existing.startDate,
-          existing.endDate
-        )
-      );
-
-      if (hasOverlap) {
-        return res.status(409).json({
-          message: 'This listing is already requested or booked for part or all of those dates.'
-        });
-      }
+      const activeStatuses = [
+        'pending_owner_approval',
+        'approved_awaiting_payment',
+        'pending_payment',
+        'paid',
+        'confirmed'
+      ];
 
       const reference =
         `RNT-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
@@ -515,28 +454,184 @@ router.post(
         Date.now() + approvalMinutes * 60 * 1000
       );
 
-      const booking = await Booking.create({
-        listingId: listing._id,
-        renterId: req.user._id,
-        ownerId: listing.ownerId,
-        startDate,
-        endDate,
-        days,
-        subtotal,
-        platformFee,
-        landlordEarnings,
-        total,
-        reference,
+      session = await mongoose.startSession();
 
-        // expiresAt is required by the existing Booking schema.
-        // It is replaced with the 15-minute payment deadline after approval.
-        expiresAt: ownerResponseExpiresAt,
-        ownerResponseExpiresAt,
-        status: 'pending_owner_approval'
+      let booking = null;
+      let listingForResponse = null;
+      let transactionResult = null;
+
+      await session.withTransaction(async () => {
+        // Reset results in case MongoDB retries the transaction.
+        booking = null;
+        listingForResponse = null;
+        transactionResult = null;
+
+      // Always read the latest listing inside the transaction.
+        const listing = await Listing.findById(
+          listingId
+        ).session(session);
+
+        if (!listing) {
+          transactionResult = {
+            status: 404,
+            message: 'Listing not found.'
+          };
+          return;
+        }
+
+        if (
+          String(listing.ownerId) ===
+          String(req.user._id)
+        ) {
+          transactionResult = {
+            status: 400,
+            message: 'You cannot book your own listing.'
+          };
+          return;
+        }
+
+        if (listing.available === false) {
+          transactionResult = {
+            status: 400,
+            message: 'This listing is currently unavailable.'
+          };
+          return;
+        }
+
+        if (
+          listing.status &&
+          listing.status !== 'active'
+        ) {
+          transactionResult = {
+            status: 400,
+            message: 'This listing is not available for booking.'
+          };
+          return;
+        }
+
+        if (
+          hasAvailabilityBlockOverlap(
+            listing,
+            startDate,
+            endDate
+          )
+        ) {
+          transactionResult = {
+            status: 409,
+            message: 'These dates are unavailable because the owner has blocked them. Please select different dates.'
+          };
+          return;
+        }
+
+        const price = toNumber(listing.price);
+
+        if (price === null || price < 0) {
+          transactionResult = {
+            status: 500,
+            message: 'Listing has an invalid price.'
+          };
+          return;
+        }
+
+        const subtotal =
+          Math.round(price * days * 100) / 100;
+
+        const platformFee =
+          Math.round(subtotal * feeRate * 100) / 100;
+
+        const landlordEarnings =
+          Math.round(
+            (subtotal - platformFee) * 100
+          ) / 100;
+
+        const total = subtotal;
+
+        // Check active bookings inside the transaction.
+        const conflictingBooking = await Booking.findOne({
+          listingId: listing._id,
+          status: { $in: activeStatuses },
+          startDate: { $lt: endDate },
+          endDate: { $gt: startDate }
+        })
+          .select('_id')
+          .session(session);
+
+        if (conflictingBooking) {
+          transactionResult = {
+            status: 409,
+            message: 'This listing is already requested or booked for part or all of those dates.'
+          };
+          return;
+        }
+
+        /*
+         * Shared listing-level write guard.
+         * Owner availability changes also update this document.
+         * Concurrent transactions therefore cannot both commit
+         * based on outdated availability information.
+         */
+        const guardedListing = await Listing.findOneAndUpdate(
+          {
+            _id: listing._id
+          },
+          {
+            $inc: {
+              availabilityVersion: 1
+            }
+          },
+          {
+            new: true,
+            session
+          }
+        );
+
+        if (!guardedListing) {
+          throw new Error(
+            'Could not secure listing availability.'
+          );
+        }
+
+        const createdBookings = await Booking.create(
+          [{
+            listingId: listing._id,
+            renterId: req.user._id,
+            ownerId: listing.ownerId,
+            startDate,
+            endDate,
+            days,
+            subtotal,
+            platformFee,
+            landlordEarnings,
+            total,
+            reference,
+            expiresAt: ownerResponseExpiresAt,
+            ownerResponseExpiresAt,
+            status: 'pending_owner_approval'
+          }],
+          { session }
+        );
+
+        booking = createdBookings[0];
+        listingForResponse = listing;
+
+        transactionResult = {
+          status: 201
+        };
       });
 
+      if (transactionResult?.status !== 201) {
+        return res.status(
+          transactionResult?.status || 500
+        ).json({
+          message:
+            transactionResult?.message ||
+            'Could not create booking request.'
+        });
+      }
+
+      // Send notifications only after the transaction commits.
       const [owner, renter] = await Promise.all([
-        User.findById(listing.ownerId),
+        User.findById(listingForResponse.ownerId),
         User.findById(req.user._id)
       ]);
 
@@ -547,17 +642,26 @@ router.post(
             email: owner?.email,
             name: owner?.name,
             bookingReference: booking.reference,
-            listingTitle: listing.title,
+            bookingUrl: `${(
+              process.env.FRONTEND_URL ||
+              'http://localhost:5173'
+            ).replace(/\/+$/, '')}/#/owner?booking=${encodeURIComponent(
+              String(booking._id)
+            )}`,
+            listingTitle: listingForResponse.title,
             renterName: renter?.name || req.user.name,
             startDate,
             endDate,
-            total: `₦${total.toLocaleString('en-NG')}`,
+            total: `₦${booking.total.toLocaleString('en-NG')}`,
             responseDeadline: ownerResponseExpiresAt.toLocaleString('en-NG')
           })
       );
 
       return res.status(201).json({
-        booking: cleanBooking(booking, listing),
+        booking: cleanBooking(
+          booking,
+          listingForResponse
+        ),
         payment: null,
         message: 'Your booking request has been sent to the owner. You can pay after it is approved.'
       });
@@ -570,9 +674,14 @@ router.post(
       return res.status(500).json({
         message: 'Could not create booking request.'
       });
+    } finally {
+      if (session) {
+        await session.endSession();
+      }
     }
   }
 );
+
 
 /*
 |--------------------------------------------------------------------------
@@ -635,41 +744,6 @@ router.patch('/:id/approve', auth, async (req, res) => {
 
     await expirePendingBookings();
 
-    const otherBookings = await Booking.find({
-      _id: {
-        $ne: booking._id
-      },
-
-      listingId:
-        booking.listingId?._id ||
-        booking.listingId,
-
-      status: {
-        $in: [
-          'pending_owner_approval',
-          'approved_awaiting_payment',
-          'pending_payment',
-          'paid',
-          'confirmed'
-        ]
-      }
-    });
-
-    const datesTaken = otherBookings.some(existing =>
-      overlaps(
-        booking.startDate,
-        booking.endDate,
-        existing.startDate,
-        existing.endDate
-      )
-    );
-
-    if (datesTaken) {
-      return res.status(409).json({
-        message: 'These dates are no longer available. The request cannot be approved.'
-      });
-    }
-
     const owner = await User.findById(booking.ownerId);
 
     const subaccountCode =
@@ -690,38 +764,187 @@ router.patch('/:id/approve', auth, async (req, res) => {
       Date.now() + PAYMENT_HOLD_MINUTES * 60 * 1000
     );
 
-    // Conditional update prevents the same request being approved twice.
-    const approved = await Booking.findOneAndUpdate(
-      {
-        _id: booking._id,
-        status: 'pending_owner_approval',
+    let session;
+    let approved = null;
+    let approvalOutcome = null;
 
-        ...(booking.ownerResponseExpiresAt
-          ? {
-              ownerResponseExpiresAt: {
-                $gt: new Date()
-              }
-            }
-          : {})
-      },
-      {
-        $set: {
-          status: 'approved_awaiting_payment',
-          ownerRespondedAt: new Date(),
-          ownerApprovedAt: new Date(),
-          expiresAt: paymentDeadline
+    try {
+      session = await mongoose.startSession();
+
+      await session.withTransaction(async () => {
+        // Reset results if MongoDB retries the transaction.
+        approved = null;
+        approvalOutcome = null;
+
+        // Reload the booking inside the transaction.
+        const currentBooking = await Booking.findById(
+          booking._id
+        ).session(session);
+
+        if (!currentBooking) {
+          approvalOutcome = {
+            status: 404,
+            message: 'Booking not found.'
+          };
+          return;
         }
-      },
-      {
-        new: true
+
+        if (currentBooking.status !== 'pending_owner_approval') {
+          approvalOutcome = {
+            status: 409,
+            message: 'This request has already been responded to or is no longer awaiting approval.'
+          };
+          return;
+        }
+
+        const now = new Date();
+
+        if (
+          currentBooking.ownerResponseExpiresAt &&
+          new Date(currentBooking.ownerResponseExpiresAt) <= now
+        ) {
+          currentBooking.status = 'expired';
+          await currentBooking.save({ session });
+
+          approvalOutcome = {
+            status: 410,
+            message: 'The owner approval window has expired.'
+          };
+          return;
+        }
+
+        // Reload the listing inside the transaction.
+        const listing = await Listing.findById(
+          currentBooking.listingId
+        ).session(session);
+
+        if (!listing) {
+          approvalOutcome = {
+            status: 404,
+            message: 'The listing for this booking could not be found.'
+          };
+          return;
+        }
+
+        if (
+          hasAvailabilityBlockOverlap(
+            listing,
+            currentBooking.startDate,
+            currentBooking.endDate
+          )
+        ) {
+          approvalOutcome = {
+            status: 409,
+            message: 'These dates have been blocked by the owner and this booking cannot be approved.'
+          };
+          return;
+        }
+
+        const activeStatuses = [
+          'pending_owner_approval',
+          'approved_awaiting_payment',
+          'pending_payment',
+          'paid',
+          'confirmed'
+        ];
+
+        const conflictingBooking = await Booking.findOne({
+          _id: { $ne: currentBooking._id },
+          listingId: listing._id,
+          status: { $in: activeStatuses },
+          startDate: { $lt: currentBooking.endDate },
+          endDate: { $gt: currentBooking.startDate }
+        })
+          .select('_id')
+          .session(session);
+
+        if (conflictingBooking) {
+          approvalOutcome = {
+            status: 409,
+            message: 'These dates are no longer available. The request cannot be approved.'
+          };
+          return;
+        }
+
+        /*
+        * Shared listing-level write guard.
+        * Booking creation and availability-block changes
+        * also update this Listing document.
+        */
+        const guardedListing = await Listing.findOneAndUpdate(
+          { _id: listing._id },
+          {
+            $inc: {
+              availabilityVersion: 1
+            }
+          },
+          {
+            new: true,
+            session
+          }
+        );
+
+        if (!guardedListing) {
+          throw new Error(
+            'Could not secure listing availability during approval.'
+          );
+        }
+
+        // Conditionally approve the booking inside the same transaction.
+        approved = await Booking.findOneAndUpdate(
+          {
+            _id: currentBooking._id,
+            status: 'pending_owner_approval',
+            ...(currentBooking.ownerResponseExpiresAt
+              ? {
+                  ownerResponseExpiresAt: {
+                    $gt: now
+                  }
+                }
+              : {})
+          },
+          {
+            $set: {
+              status: 'approved_awaiting_payment',
+              ownerRespondedAt: now,
+              ownerApprovedAt: now,
+              expiresAt: paymentDeadline
+            }
+          },
+          {
+            new: true,
+            session
+          }
+        );
+
+        if (!approved) {
+          approvalOutcome = {
+            status: 409,
+            message: 'This request has already been responded to or has expired.'
+          };
+          return;
+        }
+
+        approvalOutcome = {
+          status: 200
+        };
+      });
+    } finally {
+      if (session) {
+        await session.endSession();
       }
-    );
+    }
 
     if (!approved) {
-      return res.status(409).json({
-        message: 'This request has already been responded to or has expired.'
+      return res.status(
+        approvalOutcome?.status || 409
+      ).json({
+        message:
+          approvalOutcome?.message ||
+          'Could not approve this booking.'
       });
     }
+
 
     const renter = await User.findById(booking.renterId);
 
@@ -1248,61 +1471,205 @@ router.post(
         });
       }
 
-      // Check whether the hold has expired now.
-      const wasExpired =
-        isPaymentHoldExpired(booking);
+      // Recheck availability and record payment atomically.
+      let session;
+      let verificationOutcome = null;
+      let verifiedBookingState = null;
 
-      if (wasExpired) {
-        // Another booking may have reserved these dates after this booking's hold expired.
-        const otherBookings = await Booking.find({
-          _id: {
-            $ne: booking._id
-          },
+      try {
+        session = await mongoose.startSession();
 
-          listingId:
-            booking.listingId?._id ||
-            booking.listingId,
+        await session.withTransaction(async () => {
+          // Reset results in case MongoDB retries the transaction.
+          verificationOutcome = null;
+          verifiedBookingState = null;
 
-          status: {
-            $in: [
-              'pending_owner_approval',
-              'approved_awaiting_payment',
-              'pending_payment',
-              'paid',
-              'confirmed'
-            ]
+          const currentBooking = await Booking.findById(
+            booking._id
+          ).session(session);
+
+          if (!currentBooking) {
+            verificationOutcome = 'missing';
+            return;
           }
-        });
 
-        const datesNowTaken =
-          otherBookings.some(
-            existing =>
-              overlaps(
-                booking.startDate,
-                booking.endDate,
-                existing.startDate,
-                existing.endDate
-              )
+          // Another verification request may already have completed.
+          if (
+            ['paid', 'confirmed', 'completed'].includes(
+              currentBooking.status
+            )
+          ) {
+            verificationOutcome = 'already_paid';
+            verifiedBookingState = currentBooking;
+            return;
+          }
+
+          if (
+            !['pending_payment', 'failed'].includes(
+              currentBooking.status
+            )
+          ) {
+            verificationOutcome = 'invalid_status';
+            return;
+          }
+
+          const currentHoldExpired =
+            isPaymentHoldExpired(currentBooking);
+
+          if (
+            currentBooking.status === 'failed' &&
+            !currentHoldExpired
+          ) {
+            verificationOutcome = 'invalid_status';
+            return;
+          }
+
+          const listing = await Listing.findById(
+            currentBooking.listingId
+          ).session(session);
+
+          if (!listing) {
+            verificationOutcome = 'missing_listing';
+            return;
+          }
+
+          const activeStatuses = [
+            'pending_owner_approval',
+            'approved_awaiting_payment',
+            'pending_payment',
+            'paid',
+            'confirmed'
+          ];
+
+          // Only an expired hold needs to reclaim dates.
+          if (currentHoldExpired) {
+            const otherBookings = await Booking.find({
+              _id: { $ne: currentBooking._id },
+              listingId: listing._id,
+              status: { $in: activeStatuses },
+              startDate: { $lt: currentBooking.endDate },
+              endDate: { $gt: currentBooking.startDate }
+            })
+              .select('_id')
+              .session(session);
+
+            const datesNowBlocked =
+              hasAvailabilityBlockOverlap(
+                listing,
+                currentBooking.startDate,
+                currentBooking.endDate
+              );
+
+            if (
+              otherBookings.length > 0 ||
+              datesNowBlocked
+            ) {
+              currentBooking.paymentReceivedAt = new Date();
+
+              await currentBooking.save({ session });
+
+              verificationOutcome = 'dates_unavailable';
+              verifiedBookingState = currentBooking;
+              return;
+            }
+          }
+
+          /*
+           * Shared listing-level guard.
+           * This coordinates late payment verification with
+           * owner-created availability blocks and new bookings.
+           */
+          const guardedListing = await Listing.findOneAndUpdate(
+            { _id: listing._id },
+            {
+              $inc: {
+                availabilityVersion: 1
+              }
+            },
+            {
+              new: true,
+              session
+            }
           );
 
-        if (datesNowTaken) {
-          // Paystack received the money, but the dates are no longer available.
-          // Do not mark this booking as paid. Record the payment for support follow-up.
-          booking.paymentReceivedAt = new Date();
+          if (!guardedListing) {
+            throw new Error(
+              'Could not secure listing availability during payment verification.'
+            );
+          }
 
-          await booking.save();
+          currentBooking.status = 'paid';
+          currentBooking.paidAt = new Date();
 
-          return res.status(409).json({
-            message: 'Your payment was received, but the booking hold expired and these dates are no longer available. Please contact Rentify support for assistance with a refund.'
-          });
+          await currentBooking.save({ session });
+
+          verificationOutcome = 'paid';
+          verifiedBookingState = currentBooking;
+        });
+      } finally {
+        if (session) {
+          await session.endSession();
         }
       }
 
-      // Payment is verified and the dates are still free.
-      booking.status = 'paid';
-      booking.paidAt = new Date();
+      if (verificationOutcome === 'dates_unavailable') {
+        booking.paymentReceivedAt =
+          verifiedBookingState.paymentReceivedAt;
 
-      await booking.save();
+        return res.status(409).json({
+          message: 'Your payment was received, but the booking hold expired and these dates are no longer available. Please contact Rentify support for assistance with a refund.'
+        });
+      }
+
+      if (
+        verificationOutcome === 'missing' ||
+        verificationOutcome === 'missing_listing'
+      ) {
+        return res.status(404).json({
+          message: 'The booking or its listing could not be found.'
+        });
+      }
+
+      if (verificationOutcome === 'invalid_status') {
+        return res.status(409).json({
+          message: 'This booking can no longer be verified in its current status. Please contact Rentify support.'
+        });
+      }
+
+      if (
+        !['paid', 'already_paid'].includes(
+          verificationOutcome
+        )
+      ) {
+        throw new Error(
+          'Unexpected payment verification transaction result.'
+        );
+      }
+
+      // Keep the populated booking document used by the
+      // existing notifications and response code in sync.
+      booking.status = verifiedBookingState.status;
+      booking.paidAt = verifiedBookingState.paidAt;
+
+      // Another verification request already completed this payment.
+      // Return without sending duplicate messages or emails.
+      if (verificationOutcome === 'already_paid') {
+        return res.json({
+          booking: cleanBooking(
+            booking,
+            booking.listingId
+          ),
+
+          verification: {
+            reference: booking.reference,
+            status: 'success',
+            amount: Math.round(
+              booking.total * 100
+            )
+          }
+        });
+      }
+
 
       // Existing system message.
       const existingSystemMessage =

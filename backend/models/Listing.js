@@ -9,6 +9,43 @@ export const LISTING_CATEGORIES = [
   'Others'
 ];
 
+// Owner-managed availability blocks.
+// endDate is exclusive, meaning it is the checkout date
+// and is not counted as an unavailable night.
+const availabilityBlockSchema = new mongoose.Schema(
+  {
+    startDate: {
+      type: String,
+      required: true
+    },
+    endDate: {
+      type: String,
+      required: true
+    },
+    type: {
+      type: String,
+      enum: ['booked', 'blocked', 'maintenance'],
+      required: true
+    },
+    note: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: ''
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now
+    }
+  },
+  { _id: true }
+);
+
 const listingSchema = new mongoose.Schema(
   {
     ownerId: {
@@ -17,52 +54,35 @@ const listingSchema = new mongoose.Schema(
       required: true,
       index: true
     },
-
-    title: {
-      type: String,
-      required: true
-    },
-
+    title: { type: String, required: true },
     category: {
       type: String,
       enum: LISTING_CATEGORIES,
       default: 'Shortlet Apartments',
       required: true
     },
+    price: { type: Number, required: true },
+    location: { type: String, required: true },
+    rating: { type: Number, default: 0 },
+    images: [{ type: String }],
+    amenities: [{ type: String }],
+    description: { type: String, default: '' },
+    rules: { type: String, default: '' },
 
-    price: {
-      type: Number,
-      required: true
+    // Owner-managed calendar availability.
+    availabilityBlocks: {
+      type: [availabilityBlockSchema],
+      default: []
     },
 
-    location: {
-      type: String,
-      required: true
-    },
-
-    rating: {
+    // Used to coordinate concurrent availability changes.
+    availabilityVersion: {
       type: Number,
       default: 0
     },
 
-    images: [{ type: String }],
-
-    amenities: [{ type: String }],
-
-    description: {
-      type: String,
-      default: ''
-    },
-
-    rules: {
-      type: String,
-      default: ''
-    },
-
-    available: {
-      type: Boolean,
-      default: true
-    },
+    // Existing listing availability field — preserved.
+    available: { type: Boolean, default: true },
 
     status: {
       type: String,
@@ -74,4 +94,3 @@ const listingSchema = new mongoose.Schema(
 );
 
 export default mongoose.model('Listing', listingSchema);
-

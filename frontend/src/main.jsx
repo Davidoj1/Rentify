@@ -1779,6 +1779,24 @@ try {
     res.token
   );
 
+    const pendingOwnerBookingId = localStorage.getItem(
+      'rentify_pending_owner_booking'
+    );
+
+    if (pendingOwnerBookingId) {
+      localStorage.removeItem(
+        'rentify_pending_owner_booking'
+      );
+
+      if (/^[a-f\d]{24}$/i.test(pendingOwnerBookingId)) {
+        go(
+          '/owner?booking=' +
+          encodeURIComponent(pendingOwnerBookingId)
+        );
+        return;
+      }
+    }
+
   const pendingRaw = localStorage.getItem(
     'rentify_pending_booking'
   );
@@ -2551,6 +2569,24 @@ function Dashboard() {
 function Owner() {
 const { user, activeMode, switchMode } = useAuth();
 
+const bookingId =
+  new URLSearchParams(
+    location.hash.split('?')[1] || ''
+  ).get('booking') || '';
+
+useEffect(() => {
+  if (!/^[a-f\d]{24}$/i.test(bookingId)) return;
+
+  if (!user) {
+    localStorage.setItem(
+      'rentify_pending_owner_booking',
+      bookingId
+    );
+
+    go('/auth');
+  }
+}, [bookingId, user?.id]);
+
 const [listings, setListings] = useState([]);
 const [bookings, setBookings] = useState([]);
 const [err, setErr] = useState('');
@@ -2591,6 +2627,21 @@ useEffect(() => {
     })
     .finally(() => setLoading(false));
 }, [user?.id, user?.role, activeMode]);
+
+useEffect(() => {
+  if (!bookingId || loading || !bookings.length) return;
+
+  const target = document.getElementById(
+    `owner-booking-${bookingId}`
+  );
+
+  if (target) {
+    target.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center'
+    });
+  }
+}, [bookingId, loading, bookings]);
 
 if (!user || user.role !== 'owner') {
   return <BecomeOwner />;
@@ -3073,8 +3124,22 @@ Owner dashboard </h1>
         <div className="list">
           {bookings.map(b => (
             <div
-              className="booking-row owner-booking-row"
+              id={`owner-booking-${b.id}`}
+              className={`booking-row owner-booking-row ${
+                bookingId === b.id
+                  ? 'owner-booking-row-highlighted'
+                  : ''
+              }`}
               key={b.id}
+              style={
+                bookingId === b.id
+                  ? {
+                      outline: '2px solid #2563eb',
+                      outlineOffset: '3px',
+                      background: '#eff6ff'
+                    }
+                  : undefined
+              }
             >
               <img
                 src={
@@ -5216,9 +5281,10 @@ page = <BecomeRenter />;
 }
 
 if (
-route === '/owner'
+  route === '/owner' ||
+  route.startsWith('/owner?')
 ) {
-page = <Owner />;
+  page = <Owner />;
 }
 
 if (
