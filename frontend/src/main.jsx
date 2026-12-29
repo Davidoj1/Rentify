@@ -1271,8 +1271,7 @@ setLoading(true);
 setErr('');
 
 try {
-  // Create the booking request first. The owner must approve it
-  // before the renter can proceed to Paystack checkout.
+  // Create the booking using the listing's selected booking method.
   const res = await api(
     '/bookings',
     {
@@ -1287,12 +1286,34 @@ try {
 
   if (!res?.booking) {
     throw new Error(
-      'Your booking request could not be confirmed. Please refresh and check your bookings.'
+      'Your booking could not be created. Please refresh and check your bookings.'
     );
   }
 
-  setErr('');
+  // Instant bookings proceed directly to Paystack.
+  if (res.booking.bookingMode === 'instant') {
+    const paymentRes = await api(
+      `/bookings/${res.booking.id}/pay`,
+      {
+        method: 'POST'
+      }
+    );
+
+    if (!paymentRes?.payment?.authorizationUrl) {
+      throw new Error(
+        'Your booking was created, but payment could not be initialized. Please check your dashboard and try again.'
+      );
+    }
+
+    window.location.href =
+      paymentRes.payment.authorizationUrl;
+
+    return;
+  }
+
+  // Request bookings wait for owner approval.
   go('/dashboard');
+
   window.alert(
     'Your booking request has been sent to the owner. You will be able to pay after the owner approves it.'
   );
@@ -1505,16 +1526,18 @@ go('/listings')
         onClick={book}
       >
         {loading
-          ? 'Opening Paystack...'
+          ? 'Processing...'
           : user
-            ? 'Request Booking'
+            ? listing.bookingMode === 'instant'
+              ? 'Book & Pay Now'
+              : 'Request Booking'
             : 'Log in to book'}
       </button>
 
       <p className="muted">
-        You will be redirected to
-        Paystack to complete your
-        payment securely.
+        {listing.bookingMode === 'instant'
+          ? 'You will be redirected to Paystack to complete your payment securely.'
+          : 'The owner must approve your booking request before you can pay securely through Paystack.'}
       </p>
 
       <p className="muted">
@@ -2325,13 +2348,16 @@ function Dashboard() {
                     </p>
                   )}
 
-                  {b.status === 'approved_awaiting_payment' && (
+                  {(
+                    b.status === 'approved_awaiting_payment' ||
+                    b.status === 'instant_awaiting_payment'
+                  ) && (
                     <div style={{ marginTop: 10 }}>
                       <p className="safe">
-                        The owner approved your request. Complete payment within the 15-minute payment window.
-                        {b.expiresAt && (
-                          <> Payment deadline: {new Date(b.expiresAt).toLocaleString()}.</>
-                        )}
+                        {b.status === 'instant_awaiting_payment'
+                          ? 'Your dates are temporarily reserved. Complete payment within the 15-minute payment window.'
+                          : 'The owner approved your request. Complete payment within the 15-minute payment window.'}
+                        {b.expiresAt && <> Payment deadline: {new Date(b.expiresAt).toLocaleString()}</>}
                       </p>
                       <button
                         type="button"
@@ -3326,9 +3352,14 @@ Owner dashboard </h1>
                   </form>
                 )}
 
-                {b.status === 'approved_awaiting_payment' && (
+                {(
+                  b.status === 'approved_awaiting_payment' ||
+                  b.status === 'instant_awaiting_payment'
+                ) && (
                   <small className="muted">
-                    Approved — awaiting renter payment
+                    {b.status === 'instant_awaiting_payment'
+                      ? 'Instant booking — awaiting renter payment'
+                      : 'Approved — awaiting renter payment'}
                   </small>
                 )}
 
@@ -3471,12 +3502,300 @@ return resolve('');
 );
 }
 
+function AvailabilityCalendar({ listingId }) {
+  const [blocks, setBlocks] = useState([]);
+  const [bookings, setBookings] = useState([]);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [type, setType] = useState('blocked');
+  const [note, setNote] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState('');
+  const [err, setErr] = useState('');
+  const [message, setMessage] = useState('');
+
+  async function loadAvailability() {
+    setLoading(true);
+    setErr('');
+
+    try {
+      const data = await api(
+        '/listings/' + listingId + '/availability'
+      );
+
+      setBlocks(data.blocks || []);
+      setBookings(data.bookings || []);
+    } catch (error) {
+      setErr(error.message || 'Could not load availability.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAvailability();
+  }, [listingId]);
+
+  async function addBlock(event) {
+    event.preventDefault();
+
+    if (saving) return;
+
+    setErr('');
+    setMessage('');
+
+    if (!startDate || !endDate || endDate <= startDate) {
+      setErr('Please select a valid date range. The end date must be after the start date.');
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const data = await api(
+        '/listings/' + listingId + '/availability-blocks',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            startDate,
+            endDate,
+            type,
+            note
+          })
+        }
+      );
+
+      setBlocks(current => [
+        ...current,
+        data.block
+      ].sort((a, b) =>
+        a.startDate.localeCompare(b.startDate)
+      ));
+
+      setStartDate('');
+      setEndDate('');
+      setNote('');
+      setMessage(data.message || 'Availability block added.');
+    } catch (error) {
+      setErr(error.message || 'Could not add availability block.');
+      await loadAvailability();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeBlock(blockId) {
+    if (removing) return;
+
+    setErr('');
+    setMessage('');
+    setRemoving(blockId);
+
+    try {
+      const data = await api(
+        '/listings/' + listingId +
+        '/availability-blocks/' + blockId,
+        { method: 'DELETE' }
+      );
+
+      setBlocks(current =>
+        current.filter(block =>
+          String(block._id || block.id) !== String(blockId)
+        )
+      );
+
+      setMessage(data.message || 'Availability block removed.');
+    } catch (error) {
+      setErr(error.message || 'Could not remove availability block.');
+      await loadAvailability();
+    } finally {
+      setRemoving('');
+    }
+  }
+
+  function formatDate(value) {
+    if (!value) return '';
+
+    const [year, month, day] = value.slice(0, 10).split('-');
+
+    return `${day}/${month}/${year}`;
+  }
+
+  const statusLabel = {
+    pending_owner_approval: 'Awaiting your approval',
+    approved_awaiting_payment: 'Awaiting renter payment',
+    instant_awaiting_payment: 'Awaiting instant payment',
+    pending_payment: 'Payment pending',
+    paid: 'Paid',
+    confirmed: 'Confirmed'
+  };
+
+  const blockLabel = {
+    booked: 'Manually booked',
+    blocked: 'Unavailable',
+    maintenance: 'Maintenance'
+  };
+
+  return (
+    <section className="auth" style={{ marginTop: 24 }}>
+      <div className="bigform">
+        <h2>Listing availability</h2>
+
+        <p style={{ color: '#64748b', fontSize: 14 }}>
+          Manage dates when this listing is unavailable.
+          Existing Rentify bookings appear automatically and cannot
+          be removed here.
+        </p>
+
+        {err && <p className="error">{err}</p>}
+
+        {message && (
+          <p style={{ color: '#15803d', fontSize: 14 }}>
+            {message}
+          </p>
+        )}
+
+        <form onSubmit={addBlock}>
+          <h3>Add unavailable dates</h3>
+
+          <label>Start date</label>
+          <input
+            type="date"
+            required
+            value={startDate}
+            onChange={event => setStartDate(event.target.value)}
+          />
+
+          <label>End date (checkout date)</label>
+          <input
+            type="date"
+            required
+            min={startDate || undefined}
+            value={endDate}
+            onChange={event => setEndDate(event.target.value)}
+          />
+
+          <label>Reason</label>
+          <select
+            value={type}
+            onChange={event => setType(event.target.value)}
+          >
+            <option value="blocked">Unavailable</option>
+            <option value="booked">Booked outside Rentify</option>
+            <option value="maintenance">Maintenance</option>
+          </select>
+
+          <label>Note (optional)</label>
+          <textarea
+            maxLength={300}
+            placeholder="Add a note about these dates"
+            value={note}
+            onChange={event => setNote(event.target.value)}
+          />
+
+          <button className="wide" disabled={saving}>
+            {saving ? 'Saving dates...' : 'Save unavailable dates'}
+          </button>
+        </form>
+
+        <div style={{ marginTop: 28 }}>
+          <h3>Availability schedule</h3>
+
+          {loading ? (
+            <p>Loading availability...</p>
+          ) : (
+            <>
+              <h4>Rentify bookings</h4>
+
+              {bookings.length === 0 ? (
+                <p style={{ color: '#64748b', fontSize: 14 }}>
+                  No active Rentify bookings.
+                </p>
+              ) : (
+                bookings.map(booking => (
+                  <div
+                    key={booking.id}
+                    style={{
+                      padding: 12,
+                      marginBottom: 8,
+                      border: '1px solid #ddd',
+                      borderRadius: 8
+                    }}
+                  >
+                    <strong>
+                      {formatDate(booking.startDate)} – {formatDate(booking.endDate)}
+                    </strong>
+                    <p style={{ margin: '5px 0 0', fontSize: 13 }}>
+                      {statusLabel[booking.status] || booking.status}
+                    </p>
+                  </div>
+                ))
+              )}
+
+              <h4 style={{ marginTop: 24 }}>
+                Your manual availability blocks
+              </h4>
+
+              {blocks.length === 0 ? (
+                <p style={{ color: '#64748b', fontSize: 14 }}>
+                  You haven't added any unavailable dates.
+                </p>
+              ) : (
+                blocks.map(block => {
+                  const blockId = String(block._id || block.id);
+
+                  return (
+                    <div
+                      key={blockId}
+                      style={{
+                        padding: 12,
+                        marginBottom: 8,
+                        border: '1px solid #ddd',
+                        borderRadius: 8
+                      }}
+                    >
+                      <strong>
+                        {formatDate(block.startDate)} – {formatDate(block.endDate)}
+                      </strong>
+
+                      <p style={{ margin: '5px 0', fontSize: 13 }}>
+                        {blockLabel[block.type] || block.type}
+                      </p>
+
+                      {block.note && (
+                        <p style={{ fontSize: 13 }}>
+                          {block.note}
+                        </p>
+                      )}
+
+                      <button
+                        type="button"
+                        className="secondary-wide"
+                        disabled={Boolean(removing)}
+                        onClick={() => removeBlock(blockId)}
+                      >
+                        {removing === blockId ? 'Removing...' : 'Remove block'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function CreateListing({ editId }) {
   const { user, activeMode } = useAuth();
   const isEdit = Boolean(editId);
 
   const [form, setForm] = useState({
     category: 'Shortlet Apartments',
+    bookingMode: 'request',
     amenities: '',
     title: '',
     price: '',
@@ -3508,6 +3827,7 @@ function CreateListing({ editId }) {
         const listing = data.listing || data;
         setForm({
           category: listing.category || 'Shortlet Apartments',
+          bookingMode: listing.bookingMode || 'request',
           amenities: (listing.amenities || []).join(', '),
           title: listing.title || '',
           price: listing.price ?? '',
@@ -3653,6 +3973,29 @@ function CreateListing({ editId }) {
           {categories.map(category => <option key={category} value={category}>{category}</option>)}
         </select>
 
+        <label style={{ display: 'block', fontWeight: 700, marginTop: 12 }}>
+          Booking method
+        </label>
+
+        <select
+          value={form.bookingMode}
+          onChange={event =>
+            setForm(current => ({
+              ...current,
+              bookingMode: event.target.value
+            }))
+          }
+        >
+          <option value="request">Request booking — owner approves first</option>
+          <option value="instant">Instant booking — renter pays immediately</option>
+        </select>
+
+        <p style={{ fontSize: 13, color: '#64748b', marginTop: 4 }}>
+          {form.bookingMode === 'instant'
+            ? 'Renters can pay immediately for available dates. The booking is confirmed only after successful payment verification.'
+            : 'Renters send a booking request. You approve it before they proceed to payment.'}
+        </p>
+
         <input required type="number" min="1" step="1" placeholder="Price per day e.g. 85000" value={form.price}
           onChange={event => setForm(current => ({ ...current, price: event.target.value }))} />
 
@@ -3709,6 +4052,10 @@ function CreateListing({ editId }) {
 
         {isEdit && <button type="button" className="secondary-wide" onClick={() => go('/listing/' + editId)}>Cancel</button>}
       </form>
+
+      {isEdit && (
+        <AvailabilityCalendar listingId={editId} />
+      )}
     </section>
   );
 }

@@ -23,6 +23,12 @@ const bookingSchema = new mongoose.Schema(
       index: true
     },
 
+    bookingMode: {
+      type: String,
+      enum: ['request', 'instant'],
+      default: 'request'
+    },
+
     startDate: { type: String, required: true },
     endDate: { type: String, required: true },
     days: { type: Number, required: true },
@@ -56,6 +62,7 @@ const bookingSchema = new mongoose.Schema(
       enum: [
         'pending_owner_approval',
         'approved_awaiting_payment',
+        'instant_awaiting_payment',
         'pending_payment',
         'paid',
         'confirmed',

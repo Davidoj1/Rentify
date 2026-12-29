@@ -62,6 +62,11 @@ const listingSchema = new mongoose.Schema(
       required: true
     },
     price: { type: Number, required: true },
+    bookingMode: {
+      type: String,
+      enum: ['request', 'instant'],
+      default: 'request'
+    },
     location: { type: String, required: true },
     rating: { type: Number, default: 0 },
     images: [{ type: String }],

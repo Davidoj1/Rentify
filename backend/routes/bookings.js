@@ -218,9 +218,14 @@ async function expirePendingBookings() {
     }
   );
 
-  await Booking.updateMany(
+    await Booking.updateMany(
     {
-      status: 'approved_awaiting_payment',
+      status: {
+        $in: [
+          'approved_awaiting_payment',
+          'instant_awaiting_payment'
+        ]
+      },
       expiresAt: { $lte: now }
     },
     {
@@ -437,6 +442,7 @@ router.post(
       const activeStatuses = [
         'pending_owner_approval',
         'approved_awaiting_payment',
+        'instant_awaiting_payment',
         'pending_payment',
         'paid',
         'confirmed'
@@ -591,11 +597,43 @@ router.post(
           );
         }
 
+                const bookingMode =
+          listing.bookingMode === 'instant'
+            ? 'instant'
+            : 'request';
+
+        if (bookingMode === 'instant') {
+          const ownerAccount = await User.findById(
+            listing.ownerId
+          ).session(session);
+
+          const subaccountCode =
+            ownerAccount?.payout?.verified === true
+              ? ownerAccount?.payout?.subaccountCode
+              : null;
+
+          if (
+            !subaccountCode ||
+            !/^ACCT_[A-Za-z0-9]+$/.test(String(subaccountCode))
+          ) {
+            transactionResult = {
+              status: 409,
+              message: 'This owner must verify their payout account before accepting instant bookings.'
+            };
+            return;
+          }
+        }
+
+        const paymentExpiresAt = new Date(
+          Date.now() + PAYMENT_HOLD_MINUTES * 60 * 1000
+        );
+
         const createdBookings = await Booking.create(
           [{
             listingId: listing._id,
             renterId: req.user._id,
             ownerId: listing.ownerId,
+            bookingMode,
             startDate,
             endDate,
             days,
@@ -604,9 +642,18 @@ router.post(
             landlordEarnings,
             total,
             reference,
-            expiresAt: ownerResponseExpiresAt,
-            ownerResponseExpiresAt,
-            status: 'pending_owner_approval'
+            expiresAt:
+              bookingMode === 'instant'
+                ? paymentExpiresAt
+                : ownerResponseExpiresAt,
+            ownerResponseExpiresAt:
+              bookingMode === 'request'
+                ? ownerResponseExpiresAt
+                : null,
+            status:
+              bookingMode === 'instant'
+                ? 'instant_awaiting_payment'
+                : 'pending_owner_approval'
           }],
           { session }
         );
@@ -629,33 +676,35 @@ router.post(
         });
       }
 
-      // Send notifications only after the transaction commits.
-      const [owner, renter] = await Promise.all([
-        User.findById(listingForResponse.ownerId),
-        User.findById(req.user._id)
-      ]);
+      // Send approval notifications only for request bookings.
+      if (booking.bookingMode === 'request') {
+        const [owner, renter] = await Promise.all([
+          User.findById(listingForResponse.ownerId),
+          User.findById(req.user._id)
+        ]);
 
-      await sendEmailSafely(
-        'Owner booking request email',
-        () =>
-          sendOwnerBookingRequestEmail({
-            email: owner?.email,
-            name: owner?.name,
-            bookingReference: booking.reference,
-            bookingUrl: `${(
-              process.env.FRONTEND_URL ||
-              'http://localhost:5173'
-            ).replace(/\/+$/, '')}/#/owner?booking=${encodeURIComponent(
-              String(booking._id)
-            )}`,
-            listingTitle: listingForResponse.title,
-            renterName: renter?.name || req.user.name,
-            startDate,
-            endDate,
-            total: `₦${booking.total.toLocaleString('en-NG')}`,
-            responseDeadline: ownerResponseExpiresAt.toLocaleString('en-NG')
-          })
-      );
+        await sendEmailSafely(
+          'Owner booking request email',
+          () =>
+            sendOwnerBookingRequestEmail({
+              email: owner?.email,
+              name: owner?.name,
+              bookingReference: booking.reference,
+              bookingUrl: `${(
+                process.env.FRONTEND_URL ||
+                'http://localhost:5173'
+              ).replace(/\/+$/, '')}/#/owner?booking=${encodeURIComponent(
+                String(booking._id)
+              )}`,
+              listingTitle: listingForResponse.title,
+              renterName: renter?.name || req.user.name,
+              startDate,
+              endDate,
+              total: `₦${booking.total.toLocaleString('en-NG')}`,
+              responseDeadline: ownerResponseExpiresAt.toLocaleString('en-NG')
+            })
+        );
+      }
 
       return res.status(201).json({
         booking: cleanBooking(
@@ -663,7 +712,10 @@ router.post(
           listingForResponse
         ),
         payment: null,
-        message: 'Your booking request has been sent to the owner. You can pay after it is approved.'
+                message:
+          booking.bookingMode === 'instant'
+            ? 'Your dates are temporarily reserved. Continue to payment within 15 minutes.'
+            : 'Your booking request has been sent to the owner. You can pay after it is approved.'
       });
     } catch (error) {
       console.error(
@@ -1165,9 +1217,14 @@ router.post('/:id/pay', auth, async (req, res) => {
       });
     }
 
-    if (booking.status !== 'approved_awaiting_payment') {
+    const expectedStatus =
+      booking.bookingMode === 'instant'
+        ? 'instant_awaiting_payment'
+        : 'approved_awaiting_payment';
+
+    if (booking.status !== expectedStatus) {
       return res.status(409).json({
-        message: 'This booking must be approved by the owner before payment.'
+        message: 'This booking is not currently eligible for payment.'
       });
     }
 
@@ -1201,7 +1258,7 @@ router.post('/:id/pay', auth, async (req, res) => {
     const updated = await Booking.findOneAndUpdate(
       {
         _id: booking._id,
-        status: 'approved_awaiting_payment',
+        status: expectedStatus,
         expiresAt: {
           $gt: new Date()
         }

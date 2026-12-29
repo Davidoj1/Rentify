@@ -812,6 +812,17 @@ router.post(
 
       const price = Number(body.price);
 
+      const bookingMode =
+        body.bookingMode === undefined
+          ? 'request'
+          : body.bookingMode;
+
+      if (!['request', 'instant'].includes(bookingMode)) {
+        return res.status(400).json({
+          message: 'Booking mode must be request or instant.'
+        });
+      }
+
       const titleError = validateText(
         title,
         'Title',
@@ -903,6 +914,7 @@ router.post(
         title,
         category,
         price,
+        bookingMode,
         location,
         rating: 0,
 
@@ -969,6 +981,16 @@ router.put('/:id', auth, async (req, res) => {
     }
 
     const body = req.body || {};
+
+    if (body.bookingMode !== undefined) {
+      if (!['request', 'instant'].includes(body.bookingMode)) {
+        return res.status(400).json({
+          message: 'Booking mode must be request or instant.'
+        });
+      }
+
+      listing.bookingMode = body.bookingMode;
+    }
 
     if (body.title !== undefined) {
       const title = cleanString(body.title);

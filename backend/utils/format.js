@@ -32,12 +32,15 @@ export function cleanListing(l) {
     title: l.title,
     category: l.category,
     price: l.price,
+    bookingMode: l.bookingMode || 'request',
     location: l.location,
     rating: l.rating,
     images: l.images || [],
     amenities: l.amenities || [],
     description: l.description || '',
     rules: l.rules || '',
+    availabilityBlocks: l.availabilityBlocks || [],
+    availabilityVersion: l.availabilityVersion || 0,
     available: l.available,
     status: l.status
   };
@@ -77,6 +80,9 @@ export function cleanBooking(b, listing = null) {
     currency: b.currency || 'NGN',
     reference: b.reference,
     status: b.status,
+    bookingMode: b.bookingMode || 'request',
+    expiresAt: b.expiresAt,
+    ownerResponseExpiresAt: b.ownerResponseExpiresAt,
     paidAt: b.paidAt,
     listing: listing
       ? cleanListing(listing)
