@@ -39,8 +39,7 @@ export function cleanListing(l) {
     amenities: l.amenities || [],
     description: l.description || '',
     rules: l.rules || '',
-    availabilityBlocks: l.availabilityBlocks || [],
-    availabilityVersion: l.availabilityVersion || 0,
+    // Full availability records are returned only by the protected owner endpoint.
     available: l.available,
     status: l.status
   };

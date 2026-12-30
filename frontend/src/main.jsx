@@ -1134,6 +1134,15 @@ useState('');
 const [end, setEnd] =
 useState('');
 
+const [unavailableRanges, setUnavailableRanges] =
+useState([]);
+
+const [availabilityLoaded, setAvailabilityLoaded] =
+useState(false);
+
+const [availabilityError, setAvailabilityError] =
+useState('');
+
 const [loading, setLoading] =
 useState(false);
 
@@ -1173,6 +1182,40 @@ useEffect(() => {
     .catch(e =>
       setErr(e.message)
     );
+}, [id]);
+
+useEffect(() => {
+  let cancelled = false;
+
+  setAvailabilityLoaded(false);
+  setAvailabilityError('');
+  setUnavailableRanges([]);
+
+  api(`/listings/${id}/public-availability`)
+    .then(result => {
+      if (cancelled) return;
+
+      setUnavailableRanges(
+        Array.isArray(result.unavailableRanges)
+          ? result.unavailableRanges
+          : []
+      );
+
+      setAvailabilityLoaded(true);
+    })
+    .catch(error => {
+      if (cancelled) return;
+
+      setAvailabilityError(
+        error.message || 'Could not load unavailable dates.'
+      );
+
+      setAvailabilityLoaded(true);
+    });
+
+  return () => {
+    cancelled = true;
+  };
 }, [id]);
 
 if (err) {
@@ -1251,6 +1294,24 @@ if (
 ) {
   return setErr(
     'End date must be after the start date.'
+  );
+}
+
+if (!availabilityLoaded || availabilityError) {
+  return setErr(
+    'We could not verify this listing’s availability. Please refresh the page and try again.'
+  );
+}
+
+const hasUnavailableDates = unavailableRanges.some(
+  range =>
+    start < String(range.endDate).slice(0, 10) &&
+    end > String(range.startDate).slice(0, 10)
+);
+
+if (hasUnavailableDates) {
+  return setErr(
+    'Your selected dates overlap unavailable dates. Please choose another date range.'
   );
 }
 
@@ -1495,6 +1556,43 @@ go('/listings')
           }
         />
       </label>
+
+      <div style={{ marginTop: 12 }}>
+        <strong>Availability</strong>
+
+        {!availabilityLoaded ? (
+          <p className="muted">
+            Checking unavailable dates...
+          </p>
+        ) : availabilityError ? (
+          <p className="error">
+            Could not load availability. Refresh before booking.
+          </p>
+        ) : unavailableRanges.length === 0 ? (
+          <p className="muted">
+            No unavailable dates currently recorded.
+          </p>
+        ) : (
+          <>
+            <p className="muted">
+              These dates are unavailable:
+            </p>
+
+            {unavailableRanges.map((range, index) => (
+              <p
+                key={`${range.startDate}-${range.endDate}-${index}`}
+                className="muted"
+                style={{ margin: '5px 0' }}
+              >
+                {String(range.startDate).slice(0, 10)}
+                {' to '}
+                {String(range.endDate).slice(0, 10)}
+                {' (end date excluded)'}
+              </p>
+            ))}
+          </>
+        )}
+      </div>
 
       <div className="price">
         <span>
@@ -3806,6 +3904,11 @@ function CreateListing({ editId }) {
   const [existingImages, setExistingImages] = useState([]);
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [previews, setPreviews] = useState([]);
+  const [initialBlocks, setInitialBlocks] = useState([]);
+  const [blockStartDate, setBlockStartDate] = useState('');
+  const [blockEndDate, setBlockEndDate] = useState('');
+  const [blockType, setBlockType] = useState('booked');
+  const [blockNote, setBlockNote] = useState('');
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -3918,6 +4021,44 @@ function CreateListing({ editId }) {
     }
   }
 
+  function addInitialBlock() {
+    if (!blockStartDate || !blockEndDate) {
+      setErr('Choose both a start date and an end date.');
+      return;
+    }
+
+    if (blockEndDate <= blockStartDate) {
+      setErr('End date must be after start date.');
+      return;
+    }
+
+    const overlaps = initialBlocks.some(block =>
+      blockStartDate < block.endDate &&
+      blockEndDate > block.startDate
+    );
+
+    if (overlaps) {
+      setErr('This date range overlaps another range you have added.');
+      return;
+    }
+
+    setInitialBlocks(current => [
+      ...current,
+      {
+        startDate: blockStartDate,
+        endDate: blockEndDate,
+        type: blockType,
+        note: blockNote.trim()
+      }
+    ]);
+
+    setBlockStartDate('');
+    setBlockEndDate('');
+    setBlockType('booked');
+    setBlockNote('');
+    setErr('');
+  }
+
   async function submit(event) {
     event.preventDefault();
     if (saving || uploading) return;
@@ -3941,6 +4082,7 @@ function CreateListing({ editId }) {
       const uploadedUrls = await uploadSelectedImages();
       const body = {
         ...form,
+        availabilityBlocks: isEdit ? undefined : initialBlocks,
         title: form.title.trim(),
         location: form.location.trim(),
         price: Number(form.price),
@@ -4043,6 +4185,107 @@ function CreateListing({ editId }) {
 
         <textarea placeholder="Rules / policies" value={form.rules}
           onChange={event => setForm(current => ({ ...current, rules: event.target.value }))} />
+
+        {!isEdit && (
+          <div className="upload" style={{ marginTop: 18 }}>
+            <h3 style={{ marginTop: 0 }}>Existing unavailable dates (optional)</h3>
+
+            <p style={{ fontSize: 13, color: '#64748b' }}>
+              Already have bookings from customers outside Rentify?
+              Add those dates here so Rentify renters cannot book them.
+              You can also add unavailable dates later when editing your listing.
+              End date is exclusive, like a checkout date.
+            </p>
+
+            <label>Start date</label>
+            <input
+              type="date"
+              value={blockStartDate}
+              onChange={event => setBlockStartDate(event.target.value)}
+            />
+
+            <label>End date</label>
+            <input
+              type="date"
+              value={blockEndDate}
+              min={blockStartDate || undefined}
+              onChange={event => setBlockEndDate(event.target.value)}
+            />
+
+            <label>Reason</label>
+            <select
+              value={blockType}
+              onChange={event => setBlockType(event.target.value)}
+            >
+              <option value="booked">Already booked by another customer</option>
+              <option value="blocked">Unavailable</option>
+              <option value="maintenance">Maintenance</option>
+            </select>
+
+            <label>Note (optional)</label>
+            <input
+              type="text"
+              maxLength={300}
+              placeholder="e.g. Existing event booking"
+              value={blockNote}
+              onChange={event => setBlockNote(event.target.value)}
+            />
+
+            <button
+              type="button"
+              className="secondary-wide"
+              onClick={addInitialBlock}
+            >
+              Add unavailable dates
+            </button>
+
+            {initialBlocks.length > 0 && (
+              <div style={{ marginTop: 14 }}>
+                <strong>Dates to save with this listing</strong>
+
+                {initialBlocks.map((block, index) => (
+                  <div
+                    key={`${block.startDate}-${block.endDate}`}
+                    style={{
+                      padding: 10,
+                      marginTop: 8,
+                      border: '1px solid #ddd',
+                      borderRadius: 8
+                    }}
+                  >
+                    <strong>
+                      {formatDate(block.startDate)} – {formatDate(block.endDate)}
+                    </strong>
+
+                    <p style={{ margin: '4px 0', fontSize: 13 }}>
+                      {block.type === 'booked'
+                        ? 'Already booked'
+                        : block.type === 'maintenance'
+                          ? 'Maintenance'
+                          : 'Unavailable'}
+                    </p>
+
+                    {block.note && (
+                      <p style={{ fontSize: 13 }}>{block.note}</p>
+                    )}
+
+                    <button
+                      type="button"
+                      className="secondary-wide"
+                      onClick={() =>
+                        setInitialBlocks(current =>
+                          current.filter((_, i) => i !== index)
+                        )
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {err && <p className="error">{err}</p>}
 

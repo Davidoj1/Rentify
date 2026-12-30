@@ -333,6 +333,71 @@ router.get('/', async (req, res) => {
 });
 
 /*
+|--------------------------------------------------------------------------
+| GET /api/listings/:id/public-availability
+|--------------------------------------------------------------------------
+| Returns unavailable date ranges only.
+| Does not expose booking IDs, renter details, or owner notes.
+|--------------------------------------------------------------------------
+*/
+router.get('/:id/public-availability', async (req, res) => {
+  try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({
+        message: 'Invalid listing ID.'
+      });
+    }
+
+    const listing = await Listing.findOne({
+      _id: req.params.id,
+      available: true,
+      status: 'active'
+    }).select('availabilityBlocks');
+
+    if (!listing) {
+      return res.status(404).json({
+        message: 'Listing not found.'
+      });
+    }
+
+    const activeStatuses = [
+      'pending_owner_approval',
+      'approved_awaiting_payment',
+      'instant_awaiting_payment',
+      'pending_payment',
+      'paid',
+      'confirmed'
+    ];
+
+    const bookings = await Booking.find({
+      listingId: listing._id,
+      status: { $in: activeStatuses }
+    }).select('startDate endDate');
+
+    const unavailableRanges = [
+      ...(listing.availabilityBlocks || []).map(block => ({
+        startDate: block.startDate,
+        endDate: block.endDate
+      })),
+      ...bookings.map(booking => ({
+        startDate: booking.startDate,
+        endDate: booking.endDate
+      }))
+    ].sort((a, b) =>
+      String(a.startDate).localeCompare(String(b.startDate))
+    );
+
+    return res.json({ unavailableRanges });
+  } catch (error) {
+    console.error('Public listing availability error:', error);
+
+    return res.status(500).json({
+      message: 'Could not load listing availability.'
+    });
+  }
+});
+
+/*
  * GET /api/listings/:id/availability
  * Owner/admin calendar data:
  * - Manual availability blocks
@@ -376,6 +441,7 @@ router.get(
       const activeStatuses = [
         'pending_owner_approval',
         'approved_awaiting_payment',
+        'instant_awaiting_payment',
         'pending_payment',
         'paid',
         'confirmed'
@@ -487,6 +553,7 @@ router.post(
       const activeStatuses = [
         'pending_owner_approval',
         'approved_awaiting_payment',
+        'instant_awaiting_payment',
         'pending_payment',
         'paid',
         'confirmed'
@@ -823,6 +890,61 @@ router.post(
         });
       }
 
+      const initialBlocks = body.availabilityBlocks ?? [];
+
+      if (!Array.isArray(initialBlocks) || initialBlocks.length > 100) {
+        return res.status(400).json({
+          message: 'Availability blocks must be an array containing no more than 100 entries.'
+        });
+      }
+
+      const allowedBlockTypes = [
+        'booked',
+        'blocked',
+        'maintenance'
+      ];
+
+      for (let i = 0; i < initialBlocks.length; i++) {
+        const block = initialBlocks[i];
+
+        if (
+          !block ||
+          !isValidDateOnly(block.startDate) ||
+          !isValidDateOnly(block.endDate) ||
+          block.endDate <= block.startDate
+        ) {
+          return res.status(400).json({
+            message: `Availability block ${i + 1} has invalid dates.`
+          });
+        }
+
+        if (!allowedBlockTypes.includes(block.type)) {
+          return res.status(400).json({
+            message: `Availability block ${i + 1} has an invalid type.`
+          });
+        }
+
+        if (
+          typeof (block.note ?? '') !== 'string' ||
+          (block.note ?? '').trim().length > 300
+        ) {
+          return res.status(400).json({
+            message: `Availability block ${i + 1} has an invalid note.`
+          });
+        }
+
+        const overlaps = initialBlocks.slice(0, i).some(other =>
+          block.startDate < other.endDate &&
+          block.endDate > other.startDate
+        );
+
+        if (overlaps) {
+          return res.status(400).json({
+            message: 'The initial availability blocks must not overlap.'
+          });
+        }
+      }
+
       const titleError = validateText(
         title,
         'Title',
@@ -927,6 +1049,18 @@ router.post(
         amenities: body.amenities || [],
         description,
         rules,
+
+        availabilityBlocks: initialBlocks.map(block => ({
+          startDate: block.startDate,
+          endDate: block.endDate,
+          type: block.type,
+          note: (block.note || '').trim(),
+          createdBy: req.user._id,
+          createdAt: new Date()
+        })),
+
+        availabilityVersion: initialBlocks.length > 0 ? 1 : 0,
+
         available: true,
         status: 'active'
       };
