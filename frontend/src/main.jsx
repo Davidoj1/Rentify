@@ -5712,17 +5712,17 @@ function AdminDashboard() {
 
         <div className="admin-finance-grid">
           <div className="admin-finance-card">
-            <span>Gross booking value</span>
+            <span>Live gross booking value</span>
             <strong>{money(finance.grossBookingValue)}</strong>
           </div>
 
           <div className="admin-finance-card">
-            <span>Platform commission</span>
+            <span>Live platform commission</span>
             <strong>{money(finance.platformCommission)}</strong>
           </div>
 
           <div className="admin-finance-card">
-            <span>Asset owners' earnings</span>
+            <span>Live asset owners' earnings</span>
             <strong>{money(finance.ownerEarnings)}</strong>
           </div>
         </div>

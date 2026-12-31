@@ -48,6 +48,13 @@ const bookingSchema = new mongoose.Schema(
       index: true
     },
 
+    paymentEnvironment: {
+      type: String,
+      enum: ['test', 'live'],
+      default: null,
+      index: true
+    },
+
     // Existing payment expiry field. Preserve its current usage.
     expiresAt: {
       type: Date,

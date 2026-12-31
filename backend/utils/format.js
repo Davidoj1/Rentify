@@ -78,6 +78,7 @@ export function cleanBooking(b, listing = null) {
     total: b.total,
     currency: b.currency || 'NGN',
     reference: b.reference,
+    paymentEnvironment: b.paymentEnvironment || null,
     status: b.status,
     bookingMode: b.bookingMode || 'request',
     expiresAt: b.expiresAt,

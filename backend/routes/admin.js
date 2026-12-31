@@ -44,7 +44,8 @@ router.get('/overview', async (req, res) => {
       categoryCounts,
       listingStatusCounts,
       bookingStatusCounts,
-      paidBookingCount,
+      allPaidBookingCount,
+      livePaidBookingCount,
       financialResults,
       latePaymentCount
     ] = await Promise.all([
@@ -108,7 +109,14 @@ router.get('/overview', async (req, res) => {
         }
       ]),
 
+      // All verified paid bookings, including historical test bookings.
       Booking.countDocuments({
+        paidAt: { $type: 'date' }
+      }),
+
+      // Verified live payments only.
+      Booking.countDocuments({
+        paymentEnvironment: 'live',
         paidAt: { $type: 'date' }
       }),
 
@@ -117,6 +125,7 @@ router.get('/overview', async (req, res) => {
       Booking.aggregate([
         {
           $match: {
+            paymentEnvironment: 'live',
             paidAt: { $type: 'date' }
           }
         },
@@ -180,7 +189,7 @@ router.get('/overview', async (req, res) => {
 
         bookings: {
           total: totalBookings,
-          paid: paidBookingCount,
+          paid: allPaidBookingCount,
           byStatus: {
             pending_owner_approval:
               bookingStatusMap.get('pending_owner_approval') || 0,
@@ -203,7 +212,7 @@ router.get('/overview', async (req, res) => {
           grossBookingValue: financials.grossBookingValue,
           platformCommission: financials.platformCommission,
           ownerEarnings: financials.ownerEarnings,
-          paidBookings: paidBookingCount,
+          paidBookings: livePaidBookingCount,
           latePaymentRecordsNeedingReview: latePaymentCount
         }
       },

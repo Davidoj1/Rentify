@@ -1281,6 +1281,11 @@ router.post('/:id/pay', auth, async (req, res) => {
 
     booking = updated;
 
+    const paymentMode = getPaymentMode();
+
+    booking.paymentEnvironment = paymentMode.mode;
+    await booking.save();
+
     let payment;
 
     try {
@@ -1341,7 +1346,7 @@ router.post('/:id/pay', auth, async (req, res) => {
         reference: payment.reference
       },
 
-      paymentMode: getPaymentMode()
+      paymentMode
     });
   } catch (error) {
     console.error(
