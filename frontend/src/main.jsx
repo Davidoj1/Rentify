@@ -4021,6 +4021,14 @@ function CreateListing({ editId }) {
     }
   }
 
+  function formatInitialBlockDate(value) {
+    if (!value) return '';
+
+    const [year, month, day] = value.slice(0, 10).split('-');
+
+    return `${day}/${month}/${year}`;
+  }
+
   function addInitialBlock() {
     if (!blockStartDate || !blockEndDate) {
       setErr('Choose both a start date and an end date.');
@@ -4254,7 +4262,7 @@ function CreateListing({ editId }) {
                     }}
                   >
                     <strong>
-                      {formatDate(block.startDate)} – {formatDate(block.endDate)}
+                      {formatInitialBlockDate(block.startDate)} – {formatInitialBlockDate(block.endDate)}
                     </strong>
 
                     <p style={{ margin: '4px 0', fontSize: 13 }}>
